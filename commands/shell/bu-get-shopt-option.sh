@@ -89,8 +89,10 @@ fi
 # from this table get an empty synopsis — never an error — so the command
 # stays forward-compatible with new bash releases.
 local synopsis_table='{
+  "array_expand_once": "Evaluate array subscripts once instead of twice in arithmetic and builtins",
   "assoc_expand_once": "Evaluate associative array subscripts once instead of twice (deprecated)",
   "autocd": "Treat a bare directory name as cd to that directory",
+  "bash_source_fullpath": "Store full pathnames in the BASH_SOURCE array",
   "cdable_vars": "If the argument to cd is not a directory, treat it as a variable name",
   "cdspell": "Correct minor spelling errors in directory arguments to cd",
   "checkhash": "Check the hash table for a command existence before executing it",
