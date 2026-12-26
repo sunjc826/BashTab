@@ -119,6 +119,16 @@ bu_config_register BU_STACKTRACE_STYLE --default full \
     --enum short full enum-- \
     --hint "Traceback rendering style (short: one line per frame, full: source context)"
 
+# When bu_progress draws its progress bar on stderr.
+#   auto   - when stderr is a terminal and TERM is not dumb (default)
+#   always - even when stderr is redirected
+#   never  - never
+# The minimum time between redraws is BU_PROGRESS_INTERVAL_MS (a tunable
+# global in bu_core_progress.sh; not registered because it is a plain integer).
+bu_config_register BU_PROGRESS --default auto \
+    --enum auto always never enum-- \
+    --hint "Progress bars: auto (when stderr is a terminal), always (even when redirected), never"
+
 # Directory for remote-session ControlMaster sockets (see bu_core_remote.sh).
 # Socket paths must stay under the ~100-byte unix sun_path limit, so a long
 # BU_OUT_DIR should be paired with a short override here.

@@ -887,6 +887,7 @@ declare -g __BU_LOG_AUTOCOMPLETE_OUT=/dev/tty
 # @notes
 # - Writes to `__BU_LOG_AUTOCOMPLETE_OUT` (/dev/tty) while autocompleting,
 #   stderr otherwise.
+# - On stderr, erases a shown progress bar first (see bu_core_progress.sh).
 __bu_log_print()
 {
     local color=$1
@@ -905,6 +906,11 @@ __bu_log_print()
     then
         printf "${color}${log_prefix} ${basename}:${BASH_LINENO[frame-1]-}[${FUNCNAME[frame]-}] %s${BU_TPUT_RESET}\n" "$*" >>"$__BU_LOG_AUTOCOMPLETE_OUT"
     else
+        # Default: this file is loaded before bu_core_progress.sh
+        if "${__BU_PROGRESS_SHOWN:-false}"
+        then
+            __bu_progress_erase
+        fi
         printf "${color}${log_prefix} ${basename}:${BASH_LINENO[frame-1]-}[${FUNCNAME[frame]-}] %s${BU_TPUT_RESET}\n" "$*" >&2
     fi
 }
@@ -1105,6 +1111,12 @@ __bu_log_cmd()
     then
         __bu_log_cmd_exec "$color" "$log_prefix" "$frame" "$is_ignore_exit_code" "$@" &>>"$__BU_LOG_AUTOCOMPLETE_OUT" || rc=$?
     else
+        # `echo` and `printf` are run without a log line of their own, which
+        # would have erased the progress bar
+        if "${__BU_PROGRESS_SHOWN:-false}"
+        then
+            __bu_progress_erase
+        fi
         __bu_log_cmd_exec "$color" "$log_prefix" "$frame" "$is_ignore_exit_code" "$@" >&2 || rc=$?
     fi
 
@@ -2297,6 +2309,10 @@ __bu_exit_handler()
 {
     local exit_code=$?
     set +xv
+    if "${__BU_PROGRESS_SHOWN:-false}"
+    then
+        __bu_progress_erase
+    fi
     local debug=false # Set to true if needed
     local dev
     if "$debug"

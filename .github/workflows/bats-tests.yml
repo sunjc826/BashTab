@@ -43,6 +43,7 @@ jobs:
           - test/query_executor_test.bats
           - test/pipeline_state_test.bats
           - test/parse_bash_test.bats
+          - test/progress_test.bats
           - test/smoke_test.bats
           - test/synopsis_test.bats
           - test/tab_backend_test.bats

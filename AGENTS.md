@@ -55,6 +55,7 @@ source ./activate --__bu-inline ./inline.sh
 - **bu_core_base.sh** - Core utilities (filesystem, logging, string manipulation, arrays, caching)
 - **bu_core_autocomplete.sh** - Autocompletion generation with lazy loading and script parsing
 - **bu_core_cli.sh** - CLI command routing
+- **bu_core_progress.sh** - Progress bar for long loops (`bu_progress LABEL DONE TOTAL [UNIT]`, `bu_progress_end`)
 - **bu_core_preinit.sh** - Pre-initialization for registering commands, key bindings, aliases
 - **bu_core_tmux.sh** - Tmux orchestration and job management
 - **bu_core_var.sh** - Global variable initialization

@@ -360,6 +360,7 @@ The core library is in [core][core]
 - [bu_core_autocomplete.sh][bu_core_autocomplete] provides the autocompletion functionality for the `bu` command and the scripts it invokes.
 
 There are library functions that are not used by the core scripting framework, but are nonetheless useful in writing your own scripts.
+- [bu_core_progress.sh][bu_core_progress] provides a progress bar for long loops (`bu_progress`, see [Progress bar](#progress-bar)).
 - [bu_core_tmux.sh][bu_core_tmux] provides imperative utilities (`bu_spawn`) for orchestrating jobs across tmux panes.
 
 ### Running Tests
@@ -374,6 +375,7 @@ bats ./test/ts_test.bats            # tree-sitter daemon tests (49 tests)
 bats ./test/fzf_dims_test.bats      # fzf dimension calculation tests (14 tests)
 bats ./test/out_test.bats           # structured output tests (38 tests)
 bats ./test/traceback_test.bats     # exit-handler traceback rendering tests
+bats ./test/progress_test.bats      # progress bar tests
 ```
 
 ### Exit handler & traceback styles
@@ -425,6 +427,61 @@ quoted strings (green). It is a single-pass highlighter, so it does not parse
 nested `$((...))`/`${...}` constructs or heredocs — it trades a little precision
 for zero dependencies and speed on the error path. When the terminal has no
 colour support the codes degrade to empty and the source is shown plain.
+
+### Progress bar
+
+A command that loops over many items shows its progress with `bu_progress
+LABEL DONE TOTAL [UNIT]` ([bu_core_progress.sh](../lib/core/bu_core_progress.sh)),
+and removes the bar with `bu_progress_end`:
+
+```sh
+local i=0
+for file in "${files[@]}"
+do
+    bu_progress copy "$i" "${#files[@]}" files
+    cp -- "$file" "$dest"
+    i=$((i + 1))
+done
+bu_progress copy "$i" "${#files[@]}" files
+bu_progress_end
+```
+
+```
+copy [############------------------]  40% 12/30 files
+```
+
+The bar is one line on stderr. It shrinks to fit the terminal, and is dropped
+(`copy 12/30 files`) when fewer than 5 cells are left for it. A new label, or
+DONE going down, starts a new phase; the terminal width is looked up once per
+phase. A DONE or TOTAL that is not a non-negative integer is an error (exit
+code 1), whether or not a bar is drawn.
+
+The registered setting `BU_PROGRESS` says when to draw:
+
+| Value | Description |
+|---|---|
+| `auto` | When stderr is a terminal and `TERM` is not `dumb` (default) |
+| `always` | Even when stderr is redirected |
+| `never` | Never |
+
+Nothing is drawn during autocompletion. Redraws are at least
+`BU_PROGRESS_INTERVAL_MS` milliseconds apart (default `100`, a tunable global
+that can be exported before sourcing), so call `bu_progress` for every item.
+The first frame of a phase, the DONE = TOTAL frame and the first frame after
+the bar was erased are always drawn. Bash 4.4 has no sub-second clock, so
+there the interval is measured in whole seconds.
+
+While a bar is shown:
+
+- `bu_log_*` (except `bu_log_tty`) and the exit handler's traceback erase it
+  before they print, and the next `bu_progress` call draws it again.
+- Nothing else knows about it. Call `bu_progress_end` before a plain
+  `printf >&2`, before printing to stdout, and before a child process that
+  prints.
+- The state is a shell variable. Call both functions from the shell that owns
+  the loop, not from a subshell or a pipeline stage: write
+  `while read -r x; do ...; done < <(producer)` rather than
+  `producer | while read -r x; do ...; done`.
 
 ### Tree-sitter daemon
 
@@ -629,6 +686,7 @@ This generates an `inline.sh` file containing the complete BashTab library.
 [bu_core_preinit]: ../lib/core/bu_core_preinit.sh
 [core]: ../lib/core/
 [bu_core_base]: ../lib/core/bu_core_base.sh
+[bu_core_progress]: ../lib/core/bu_core_progress.sh
 [bu_core_autocomplete]: ../lib/core/bu_core_autocomplete.sh
 [bu_core_tmux]: ../lib/core/bu_core_tmux.sh
 
