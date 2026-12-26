@@ -389,7 +389,7 @@ narrow terminals.
 After a pipe, field names of the producer's records are offered:
 
 ```bash
-bu get-command | bu select <TAB>     # name verb noun namespace type definition synopsis fields stage input output requires_all requires_any module shadows shadowed_by
+bu get-command | bu select <TAB>     # name verb noun namespace type definition synopsis fields stage input output requires_all requires_any module shadows shadowed_by columns
 bu get-command | bu select name,<TAB>  # comma-aware: the remaining fields
 bu get-command | bu where <TAB>      # .name .verb .noun .namespace .type .definition .synopsis .fields .stage .input .output .requires_all .requires_any
 ```
@@ -443,16 +443,21 @@ unknown producers make validation skip rather than report false positives.
 
 `bu get-shape <producer>` runs a producer once and infers the record shape:
 one record per field with its observed JSON type(s), whether it is present
-on every record, and presence/null counts:
+on every record, presence/null counts, and the declared type, unit and
+description:
 
 ```bash
-bu get-shape get-command    # name/type/types/required/count/null_count per field
+bu get-shape get-command    # name/type/types/required/count/null_count/declared_type/unit/description per field
 ```
 
-Declared fields from the producer's `# Fields:` header are listed first (in
-declared order), even when the producer emitted no records; inferred-only
-fields follow. This is the type-level complement to the name-only `# Fields:`
-header — types are inferred, never hand-authored.
+Declared fields from the producer's `# Fields:` or `# Column:` headers are
+listed first (in declared order), even when the producer emitted no records;
+inferred-only fields follow. `type` and `types` are always observed, never
+hand-authored. A field declared with `# Column:` (or
+`bu_register_output_columns`) also carries its `declared_type`, `unit` and
+`description`, so a mismatch stands out: a declared `int` that arrives as a
+string shows `type` `string` next to `declared_type` `int`. All three are
+null for an undeclared field.
 
 ### File schema inference
 
@@ -692,6 +697,16 @@ The output fields are `column type unit description source producer derived`.
 Unknown stages such as `jq` fail instead of guessing. Use `--format` and
 `--columns` to choose the presentation.
 
+`bu get-command` reports the same declarations in its `columns` field: an
+array of `{column, type, unit, description}` objects in declared order, or
+null when the command declares none (a command with only `# Fields:` is
+null). That makes description coverage a query:
+
+```bash
+bu get-command | bu where columns -isnull                            # no column descriptions
+bu get-command | bu where columns -isnull and stage -eq producer     # producers only
+```
+
 Declared columns appear in an **OUTPUT COLUMNS** section before **OPTIONS**
 in command help. Field Tab completions, including comma lists in `select`,
 `group-by`, and `--columns`, show `type unit  description` in the hint column.
@@ -828,14 +843,16 @@ Agents and scripts should enumerate capabilities via:
 bu get-command --format jsonl
 ```
 
-Each record includes all sixteen fields:
+Each record includes all seventeen fields (`columns` abridged here):
 
 ```json
 {"name":"get-command","verb":"get","noun":"command","namespace":"bu",
  "type":"source","definition":"/path/to/commands/core/bu-get-command.sh",
  "synopsis":"List registered commands and their properties",
- "fields":"name verb noun namespace type definition synopsis fields stage input output requires_all requires_any module shadows shadowed_by",
- "stage":"producer","input":"none","output":"jsonl","requires_all":"","requires_any":""}
+ "fields":"name verb noun namespace type definition synopsis fields stage input output requires_all requires_any module shadows shadowed_by columns",
+ "stage":"producer","input":"none","output":"jsonl","requires_all":"","requires_any":"",
+ "module":"bu","shadows":null,"shadowed_by":null,
+ "columns":[{"column":"name","type":"string","unit":null,"description":"Command name"}]}
 ```
 
 - `definition` — what the name resolves to: the script path for `execute`/`source`
@@ -853,6 +870,8 @@ Each record includes all sixteen fields:
   (`# Requires-All:` header, AND), space-joined
 - `requires_any` — fields the cmdlet accepts ANY one of (`# Requires-Any:`
   header, OR), space-joined
+- `columns` — declared output columns as an array of
+  `{column, type, unit, description}` objects, null when none are declared
 
 This is a single fast call (~7ms awk scan) that gives agents a complete
 manifest of available commands — no per-command `--help` forks needed.

@@ -2,7 +2,15 @@
 # Dispatch: source
 # Pipeline: producer
 # Synopsis: Infer the output record shape of a producer command
-# Fields: name type types required count null_count
+# Column: name string Field name
+# Column: type string Observed JSON type, mixed when it varies, null when never emitted
+# Column: types string Every observed JSON type, joined by |
+# Column: required bool Field is present on every record
+# Column: count int Records that carry the field
+# Column: null_count int Records where the field is null
+# Column: declared_type string Type from the producer's column declaration, null when undeclared
+# Column: unit string Declared unit, null when there is none
+# Column: description string Declared description, null when undeclared
 function __bu_bu_get_shape_main()
 {
 local -r invocation_dir=$PWD
@@ -74,10 +82,14 @@ with its observed JSON type(s), whether it is present on every record, and
 presence/null counts. Runs the producer once (in a subshell) and pipes its
 JSONL through schema inference.
 
-Declared fields from the producer's # Fields: header are listed first (in
-declared order), even when the producer emitted no records; inferred-only
-fields follow. This is the type-level complement to the name-only # Fields:
-header — nothing is hand-authored.
+Declared fields from the producer's # Fields: or # Column: headers are
+listed first (in declared order), even when the producer emitted no records;
+inferred-only fields follow.
+
+A field declared with # Column: (or bu_register_output_columns) also carries
+its declared_type, unit and description next to the observed type, so a
+mismatch stands out: a declared int that arrives as a string shows type
+string, declared_type int. All three are null for an undeclared field.
 " \
         --example "Inspect a producer" "bu get-shape get-command" \
         --example "Types for grouping/aggregation" "bu get-shape get-command | bu where 'type == \"number\"' select name"
@@ -99,7 +111,7 @@ then
     return 1
 fi
 
-# Declared schema (name list + order) from the # Fields: header.
+# Declared schema (name list + order) from the # Fields: or # Column: headers.
 local declared=
 __bu_command_fields_get "$producer_file" declared
 local -a declared_fields=()
@@ -110,15 +122,23 @@ then
     declared_json=$("$BU_OUT_JQ" -cn --args '$ARGS.positional' -- "${declared_fields[@]}")
 fi
 
+# Declared type/unit/description per field, as JSONL. Tracing is static; a
+# producer it cannot trace simply has no declared columns.
+local declared_columns=
+declared_columns=$(__bu_column_explain_pipeline "bu $producer" 2>/dev/null) || declared_columns=
+
 # Run the producer once in a subshell and infer the schema in a single jq
 # pass: per-field type(s), required flag, and counts, merged with the
-# declared field list (declared order first, then inferred-only fields).
+# declared field list (declared order first, then inferred-only fields) and
+# the declared columns.
 local -a out_args=(--format "$format")
 [[ -n "$columns" ]] && out_args+=(--columns "$columns")
 
 ( BU_COMP_FAKE=1 bu "$producer" --format jsonl 2>/dev/null ) \
-    | "$BU_OUT_JQ" -sc --argjson declared "$declared_json" '
+    | "$BU_OUT_JQ" -sc --argjson declared "$declared_json" --arg columns "$declared_columns" '
         . as $rows
+        | ($columns | split("\n") | map(select(. != "") | fromjson | select(.source == "declared")
+            | {key: .column, value: .}) | from_entries) as $column_map
         | ($rows | length) as $total
         | (($rows | map(keys_unsorted) | add) // []) | unique as $seen
         | ($declared + [ $seen[] | select(. as $k | $declared | index($k) == null) ]) as $keys
@@ -132,7 +152,10 @@ local -a out_args=(--format "$format")
             types: ($ts | join("|")),
             required: ($total > 0 and $cnt == $total),
             count: $cnt,
-            null_count: $nulls
+            null_count: $nulls,
+            declared_type: $column_map[$k].type,
+            unit: ($column_map[$k].unit | if . == "" then null else . end),
+            description: $column_map[$k].description
           }
     ' | bu_out "${out_args[@]}"
 

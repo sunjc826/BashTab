@@ -494,3 +494,53 @@ function test_column_get_member_joins_declared_columns { #@test
     bu get-widget | grep . | bu get-member --format jsonl > "$out"
     assert_equal "$(jq -c 'select(.name == "lag")' "$out")" '{"name":"lag","types":"number","count":2,"null_count":0}'
 }
+
+function test_column_get_command_columns_field { #@test
+    local out
+    out=$(bu get-command --verb get --noun widget --format jsonl)
+    assert_equal "$(jq -c '.columns | map(.column)' <<< "$out")" '["name","up","lag","host"]'
+    assert_equal "$(jq -c '.columns[2]' <<< "$out")" '{"column":"lag","type":"int","unit":"ns","description":"Ping round trip, p50"}'
+    assert_equal "$(jq -c '.columns[0].unit' <<< "$out")" null
+    out=$(bu get-command --verb get --noun shape --format jsonl)
+    assert_equal "$(jq '.columns | length' <<< "$out")" 9
+    out=$(bu get-command --type alias --format jsonl | jq -c 'select(.name == "where") | [has("columns"), .columns]')
+    assert_equal "$out" '[true,null]'
+}
+
+function test_column_get_command_fields_only_and_registered { #@test
+    local out
+    printf '%s\n' '# Dispatch: source' '# Pipeline: producer' '# Fields: a b' > "$BATS_TEST_TMPDIR/bu-get-plain.sh"
+    bu_preinit_register_user_defined_subcommand_file "$BATS_TEST_TMPDIR/bu-get-plain.sh" get-plain source
+    BU_COMMAND_PROPERTIES[get-plain,verb]=get
+    BU_COMMAND_PROPERTIES[get-plain,noun]=plain
+    out=$(bu get-command --verb get --noun plain --format jsonl)
+    assert_equal "$(jq -c '[.fields, .columns]' <<< "$out")" '["a b",null]'
+    # An earlier lookup caches empty rows; that is still not a declaration.
+    __bu_column_for_command 'bu get-plain' out || true
+    out=$(bu get-command --verb get --noun plain --format jsonl)
+    assert_equal "$(jq -c .columns <<< "$out")" null
+    out=$(bu get-command --format jsonl | bu where columns -isnull | jq -r .name)
+    [[ $'\n'"$out"$'\n' == *$'\nget-plain\n'* ]]
+    [[ $'\n'"$out"$'\n' != *$'\nget-widget\n'* ]]
+    bu_register_output_columns 'bu get-plain' 'a int s Age' 'b string Label'
+    out=$(bu get-command --verb get --noun plain --format jsonl)
+    assert_equal "$(jq -c '.columns[0]' <<< "$out")" '{"column":"a","type":"int","unit":"s","description":"Age"}'
+    assert_equal "$(jq -c '.columns[1]' <<< "$out")" '{"column":"b","type":"string","unit":null,"description":"Label"}'
+}
+
+function test_column_get_shape_joins_declarations { #@test
+    local out
+    # Same header, but a body that runs: get-shape executes its producer.
+    sed -i.bak '/^printf /,$d' "$widget"
+    printf '%s\n' "printf '%s\n' '{\"name\":\"a\",\"up\":\"yes\",\"lag\":5,\"extra\":1}'" >> "$widget"
+    out=$(bu get-shape get-widget --format jsonl)
+    assert_equal "$(jq -r .name <<< "$out")" $'name\nup\nlag\nhost\nextra'
+    assert_equal "$(jq -c 'select(.name == "lag") | [.type,.declared_type,.unit,.description]' <<< "$out")" \
+        '["number","int","ns","Ping round trip, p50"]'
+    # A declared bool that arrives as a string is visible side by side.
+    assert_equal "$(jq -c 'select(.name == "up") | [.type,.declared_type,.unit]' <<< "$out")" '["string","bool",null]'
+    assert_equal "$(jq -c 'select(.name == "host") | [.count,.declared_type,.description]' <<< "$out")" \
+        '[0,"string","Widget host"]'
+    assert_equal "$(jq -c 'select(.name == "extra") | [.type,.declared_type,.unit,.description]' <<< "$out")" \
+        '["number",null,null,null]'
+}

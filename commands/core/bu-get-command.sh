@@ -20,6 +20,7 @@
 # Column: module string Module that registered the command
 # Column: shadows string Commands shadowed by this command
 # Column: shadowed_by string Command that shadows this command
+# Column: columns array  Declared output columns as {column, type, unit, description} objects, null when the command declares none
 function __bu_bu_get_command_main()
 {
 local -r invocation_dir=$PWD
@@ -112,7 +113,7 @@ do
         ;;
     --columns)# COLUMNS
         # Fields to display, in order (comma-separated)
-        bu_parse_positional $# --delimited name verb noun namespace type definition synopsis fields stage input output requires_all requires_any module shadows shadowed_by delimited-- --hint "Comma-separated fields"
+        bu_parse_positional $# --delimited name verb noun namespace type definition synopsis fields stage input output requires_all requires_any module shadows shadowed_by columns delimited-- --hint "Comma-separated fields"
         columns=${!shift_by}
         ;;
     -h|--help)# _FLAG
@@ -281,6 +282,7 @@ __bu_get_cmd_registry_lookup()
 # ── Phase 3: Emit TSV records (all schema columns) ──
 # Columns: name verb noun namespace type definition synopsis fields stage
 #          input output requires_all requires_any module shadows shadowed_by
+#          columns
 # Default --columns for table projection is name,type,definition,synopsis
 {
     for command in "${filtered_commands[@]}"
@@ -334,12 +336,13 @@ __bu_get_cmd_registry_lookup()
 
         # Input contracts: # Requires-All: (every field) and # Requires-Any:
         # (at least one field).
-        local requires_all= requires_any=
+        local requires_all= requires_any= _column_header=
         local _req_file=${BU_COMMANDS[$command]:-}
         if [[ -f "$_req_file" ]]
         then
             __bu_command_header_get "$_req_file" "Requires-All" requires_all
             __bu_command_header_get "$_req_file" "Requires-Any" requires_any
+            __bu_command_header_get "$_req_file" Column _column_header
         fi
 
         # Definition: BU_COMMANDS value (falling back to the qualified store
@@ -362,13 +365,35 @@ __bu_get_cmd_registry_lookup()
             fi
         fi
 
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        # Columns: rows of the declared output columns. Resolving them is slow,
+        # so do it only for a `# Column:` header or registered columns. RS/US
+        # separate rows/fields so the whole list fits in one TSV cell.
+        local command_columns=
+        if [[ -n "$_column_header" || -n "${BU_OUT_PRODUCER_COLUMNS[bu $command]:-}" ]]
+        then
+            __bu_column_for_command "bu $command" command_columns || true
+            command_columns=${command_columns//$'\t'/ }
+            command_columns=${command_columns//$'\n'/$'\x1e'}
+        fi
+
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$command" "$command_verb" "$command_noun" "$command_namespace" \
             "$command_type" "$definition" "$synopsis" "$fields" "$stage" "$input" \
-            "$output" "$requires_all" "$requires_any" "$command_module" "$shadows" "$shadowed_by"
+            "$output" "$requires_all" "$requires_any" "$command_module" "$shadows" "$shadowed_by" \
+            "$command_columns"
     done
-} | sort | bu_out_from_tsv --columns name,verb,noun,namespace,type,definition,synopsis,fields,stage,input,output,requires_all,requires_any,module,shadows,shadowed_by \
-    | "$BU_OUT_JQ" -c '.shadows = (if .shadows == "" then null else .shadows end) | .shadowed_by = (if .shadowed_by == "" then null else .shadowed_by end)' \
+} | sort | bu_out_from_tsv --columns name,verb,noun,namespace,type,definition,synopsis,fields,stage,input,output,requires_all,requires_any,module,shadows,shadowed_by,columns \
+    | "$BU_OUT_JQ" -c '
+        .shadows |= (if . == "" then null else . end)
+        | .shadowed_by |= (if . == "" then null else . end)
+        | .columns |= (if (. // "") == "" then null else
+            split("\u001e") | map(split("\u001f") | {
+                column: .[0],
+                type: .[1],
+                unit: (.[2] // "" | if . == "" then null else . end),
+                description: (.[3] // "")
+            }) end)
+    ' \
     | bu_out --format "$format" --columns "${columns:-name,type,definition,synopsis}"
 
 
