@@ -100,6 +100,42 @@ function test_gnu_parser_description_layouts { #@test
     assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--output]}" 'write to FILE'
 }
 
+# ── gnu parser: several long names for one option, in both layouts ──
+function test_gnu_parser_several_long_names { #@test
+    _fake_beside() {
+        printf '%s\n' '  -a, --all                  everything; not with' \
+            '                             --foo, --bar' \
+            '      --utc, --universal, --zulu  use UTC' \
+            '  -c, --check, --check=diagnose-first  check order' \
+            '  -C, --check=quiet, --check=silent    like -c, but quiet' \
+            '  -z                         last' \
+            '      --foo, --bar and --baz are ignored'
+    }
+    _fake_below() {
+        printf '%s\n' '  -a, --all' '         everything; not with' '         --foo, --bar' \
+            '      --utc, --universal, --zulu' '         use UTC' \
+            '  -c, --check, --check=diagnose-first' '         check order' \
+            '  -C, --check=quiet, --check=silent' '         like -c, but quiet' \
+            '  -z' '         last' '         --foo, --bar and --baz are ignored'
+    }
+    local cmd name
+    for cmd in _fake_beside _fake_below; do
+        __BU_HELP_PARSE_CACHE_MAP=()
+        __bu_help_parse_gnu "$cmd"
+        for name in --utc --universal --zulu; do
+            assert_equal "${__BU_HELP_PARSE_CACHE_MAP[$name]}" 'use UTC'
+        done
+        # A name listed twice keeps its first description
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[-c]}" 'check order'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--check]}" 'check order'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[-C]}" 'like -c, but quiet'
+        # Names inside a wrapped description stay in it
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--all]}" 'everything; not with --foo, --bar'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[-z]}" 'last --foo, --bar and --baz are ignored'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--foo]-none}" none
+    done
+}
+
 # ── ls: --color has color description ──
 function test_ls_color { #@test
     _run_pipeline -- ls

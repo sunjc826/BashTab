@@ -23,7 +23,7 @@ bu_mkdir "$__BU_HELP_PARSE_CACHE_DIR"
 
 # Part of every cache hash. Increase it when a strategy's results change for
 # the same input, so that caches written by the older parser are not reused.
-declare -g __BU_HELP_PARSE_VERSION=2
+declare -g __BU_HELP_PARSE_VERSION=3
 
 # Global associative array populated by strategy functions.  Declared here
 # so that all strategies (which may be called before __bu_help_parse_get
@@ -95,6 +95,10 @@ __bu_help_parse_gnu()
     # =VAL, [=VAL] or <VAL>. The indent limit keeps out wrapped descriptions.
     local -r option_only_regex='^[[:space:]]{1,8}(-[a-zA-Z0-9?]|(-[a-zA-Z0-9?],?[[:space:]]+)?(--[a-zA-Z0-9][-a-zA-Z0-9]*))(\[?=[^[:space:]]*|[[:space:]]<[^>]+>)?[[:space:]]*$'
 
+    # An option with a second long name: 1 = up to the first, 4 = the second,
+    # 6 = the rest of the line, e.g. "  -q, --quiet, --silent"
+    local -r more_names_regex='^([[:space:]]{1,8}(-[a-zA-Z0-9?],?[[:space:]]+)?--[a-zA-Z0-9][-a-zA-Z0-9]*(\[?=[^[:space:],]*)?),[[:space:]]+(--[a-zA-Z0-9][-a-zA-Z0-9]*)(\[?=[^[:space:],]*)?(.*)$'
+
     while IFS= read -r line
     do
         # Detect OPTIONS section header
@@ -116,6 +120,15 @@ __bu_help_parse_gnu()
 
         local opt_tokens=()
         local desc_rest=
+
+        # Take further long names out of the line: the patterns below know one
+        local full_line=$line
+        local more_names=()
+        while [[ "$line" =~ $more_names_regex ]]
+        do
+            more_names+=("${BASH_REMATCH[4]}")
+            line=${BASH_REMATCH[1]}${BASH_REMATCH[6]}
+        done
 
         # GNU style: -o, --option[=VAL]  DESC  or  --option[=VAL]  DESC
         if [[ "$line" =~ ^[[:space:]]+(-[a-zA-Z0-9?],?[[:space:]]*)?(--?[a-zA-Z0-9][-a-zA-Z0-9]*)([=][[:space:]]*[A-Za-z0-9_-]*)?[[:space:]]{2,}(.*) ]]
@@ -151,12 +164,28 @@ __bu_help_parse_gnu()
             fi
         fi
 
+        if ((${#opt_tokens[@]} == 0))
+        then
+            # Not an option line after all, e.g. a wrapped "--foo, --bar and"
+            line=$full_line
+        fi
+
         if ((${#opt_tokens[@]}))
         then
             if [[ -n "$current_opt" ]]
             then
                 for _o in $current_opt; do
                     parsed[$_o]=${current_desc#"${current_desc%%[![:space:]]*}"}
+                done
+            fi
+            if ((${#more_names[@]}))
+            then
+                # A name may be listed again with other values, as in sort's
+                # "-C, --check=quiet, --check=silent": keep its first description
+                local names=("${opt_tokens[@]}" "${more_names[@]}")
+                opt_tokens=()
+                for _o in "${names[@]}"; do
+                    [[ -n "${parsed[$_o]+set}" ]] || opt_tokens+=("$_o")
                 done
             fi
             current_opt="${opt_tokens[*]}"
