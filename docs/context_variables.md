@@ -89,7 +89,7 @@ record** to `$BU_OUT_DIR/context/<YYYY-MM-DD>.jsonl`:
 | `value`  | The ambient variable's value at read time                               |
 | `local`  | The local it mapped to (empty for `bu_context_use`)                     |
 | `source` | `context` (used), `flag` (overridden), or `read` (unconditional)        |
-| `origin` | `file:line` of the last tracked assignment, when `BU_VARIABLE_ORIGIN` knows it |
+| `origin` | For a registered setting, who set it: `origin: source` (`local: /abs/settings.sh`, `runtime: myapp --set`) or just `origin` (`env`). Otherwise the `file:line` of the last tracked assignment, when `BU_VARIABLE_ORIGIN` knows it; failing that, `shell` or `default` for a setting, empty for any other variable |
 
 ### Form 1 (preferred) — `bu_context_default`
 
@@ -136,9 +136,15 @@ An unconditional read; the value is returned in `BU_RET[0]` and logged with
 ### Guarantees
 
 - The stderr line is compact and single-line; the origin suffix
-  `(file:line)` is appended only when `BU_VARIABLE_ORIGIN[CONTEXT_VAR]` is
-  populated.  The flag-won case reads
+  `(origin)` holds the record's `origin` field and is appended only when that
+  is non-empty.  The flag-won case reads
   `[ctx] local=value <- flag (CONTEXT_VAR overridden)`.
+- Settings provenance (`bu_config_provenance`, what `bu get-config` reports)
+  wins over the trap's `file:line`: settings are applied with `printf -v`,
+  which the trap does not see, so a line it recorded is not the layer that
+  chose the value.  Code that sets a setting itself should record that with
+  `bu_config_assign NAME VALUE --origin LABEL --source TEXT`; a plain
+  assignment is reported as `shell`, or as its `file:line` when tracked.
 - JSON escaping is pure bash (backslash, double quote; newlines/tabs
   flattened, CR stripped) — no subprocess per record.
 - No dedup bookkeeping: repeated reads log repeatedly.  That's acceptable

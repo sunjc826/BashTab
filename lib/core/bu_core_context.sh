@@ -197,6 +197,49 @@ __bu_context_json_escape()
     _out=$s
 }
 
+# Where a context variable's current value came from, for the log.  Settings
+# provenance (bu_config_provenance) wins over the DEBUG trap's `file:line`:
+# settings files are applied with `printf -v` / `declare -g`, which the trap
+# does not see, and a line it did record is where some code wrote the value,
+# not the layer that chose it.  BU_RET is preserved: bu_context_use has
+# already put its result there.
+#
+# Params:
+# - $1: Context variable name
+# - $2: Name of the caller variable to receive the result (nameref):
+#   `origin: source` or `origin` for a setting with a recorded origin, else
+#   the tracked `file:line`, else `shell` / `default` for a setting, else ""
+# bash-ide parse-func-sig
+__bu_context_origin()
+{
+    local _var=$1
+    local -n _out=$2
+    local _label=
+    local _detail=
+
+    # The config module is optional: this file can be sourced on its own.
+    if declare -F bu_config_provenance >/dev/null
+    then
+        local -a _saved_ret=("${BU_RET[@]}")
+        if bu_config_provenance "$_var"
+        then
+            _label=${BU_RET[0]:-}
+            _detail=${BU_RET[1]:-}
+        fi
+        BU_RET=("${_saved_ret[@]}")
+    fi
+
+    case "$_label" in
+    ''|shell|default)
+        _out=${BU_VARIABLE_ORIGIN[$_var]:-$_label}
+        ;;
+    *)
+        _out=$_label${_detail:+: $_detail}
+        ;;
+    esac
+    return 0
+}
+
 # Emit one consumption event: a compact stderr line and one JSONL record
 # appended to $BU_OUT_DIR/context/<YYYY-MM-DD>.jsonl.  Never fails the
 # caller: an unwritable record path degrades silently to stderr-only, and
@@ -224,7 +267,8 @@ __bu_context_log()
         return 0
     fi
 
-    local _origin=${BU_VARIABLE_ORIGIN[$_var]:-}
+    local _origin=
+    __bu_context_origin "$_var" _origin
 
     # (1) Compact stderr line at read time.  Shows the value actually used
     # (the flag value when the flag won, the ambient value otherwise).

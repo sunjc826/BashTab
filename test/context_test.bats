@@ -296,6 +296,46 @@ EOF
     assert_output --partial '"value":"blue","local":"","source":"read"'
 }
 
+function test_context_origin_prefers_settings_provenance { #@test
+    local out_dir="$BATS_TEST_TMPDIR/ctx_origin"
+    mkdir -p "$out_dir"
+    local script="$BATS_TEST_TMPDIR/r_origin.sh"
+    cat > "$script" <<'EOF'
+source "$1"
+export BU_OUT_DIR="$2"
+bu_env_is_in_autocomplete() { return 1; }
+bu_config_provenance() {
+    case "$1" in
+    MY_APP_COLO) BU_RET=(runtime "myapp --set") ;;
+    MY_APP_SIZE) BU_RET=(env "") ;;
+    MY_APP_EDITED) BU_RET=(shell "") ;;
+    *) BU_RET=(); return 1 ;;
+    esac
+}
+BU_VARIABLE_ORIGIN[MY_APP_COLO]=/abs/old.sh:3
+BU_VARIABLE_ORIGIN[MY_APP_EDITED]=/abs/edit.sh:7
+MY_APP_COLO=blue
+MY_APP_SIZE=9
+MY_APP_EDITED=green
+MY_APP_OTHER=plain
+bu_context_use MY_APP_COLO
+echo "RET=[${BU_RET[0]:-}]"
+bu_context_use MY_APP_SIZE
+bu_context_use MY_APP_EDITED
+bu_context_use MY_APP_OTHER
+echo "RECORDS=$(cat "$BU_OUT_DIR"/context/*.jsonl | grep -cF '"origin":"runtime: myapp --set"')"
+EOF
+    run bash -euo pipefail "$script" "$MODULE" "$out_dir"
+    assert_success
+    assert_line "[ctx] blue <- MY_APP_COLO (runtime: myapp --set)"
+    # The lookup must not clobber the value bu_context_use returns
+    assert_line "RET=[blue]"
+    assert_line "[ctx] 9 <- MY_APP_SIZE (env)"
+    assert_line "[ctx] green <- MY_APP_EDITED (/abs/edit.sh:7)"
+    assert_line "[ctx] plain <- MY_APP_OTHER"
+    assert_line "RECORDS=1"
+}
+
 function test_context_autocomplete_silence { #@test
     local out_dir="$BATS_TEST_TMPDIR/ctx5"
     mkdir -p "$out_dir"

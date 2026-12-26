@@ -66,11 +66,16 @@ declare -a -g __BU_CONFIG_PHASE_NAMES=()
 #                          (for a static phase, also an unexported value)
 #   __BU_CONFIG_USER_KIND  name -> env (exported) or shell (unexported, static)
 #   BU_CONFIG_ORIGIN       name -> local | site | callback | layer, or the
-#                          label of a --settings-file: who set it
-#   BU_CONFIG_SOURCE_FILE  name -> absolute path of the file that set it
+#                          label of a --settings-file or of
+#                          `bu_config_assign --origin`: who set it
+#   BU_CONFIG_SOURCE_FILE  name -> absolute path of the file that set it, or
+#                          the free text of `bu_config_assign --source`
 #   __BU_CONFIG_APPLIED    name -> value when its phase finished (or after the
-#                          last `bu set-config`), to spot later shell edits
+#                          last `bu set-config` / bu_config_assign), to spot
+#                          later shell edits
 #   __BU_CONFIG_SNAP       scratch snapshot for attributing file assignments
+# Outside this file, read provenance with bu_config_provenance and record it with
+# bu_config_assign.
 declare -p __BU_CONFIG_USER &>/dev/null || declare -A -g __BU_CONFIG_USER=()
 declare -p __BU_CONFIG_USER_KIND &>/dev/null || declare -A -g __BU_CONFIG_USER_KIND=()
 declare -p BU_CONFIG_ORIGIN &>/dev/null || declare -A -g BU_CONFIG_ORIGIN=()
@@ -1076,12 +1081,14 @@ __bu_config_static_reset()
     return 0
 }
 
-# Record a value `bu set-config` just applied in this shell, so provenance
-# follows it instead of reporting a change in the shell.
+# Record a value `bu set-config` or bu_config_assign just applied in this
+# shell, so provenance follows it instead of reporting a change in the shell.
 #
 # @arg $1 {string} name Setting name
-# @arg $2 {string} origin Origin: `local`, `layer`, or `default` (after --unset)
-# @arg $3 {string} [file] Settings file written (ignored for `default`)
+# @arg $2 {string} origin Origin: `local`, `layer`, `default` (after --unset), or a
+#   bu_config_assign label
+# @arg $3 {string} [file] Settings file written, or the bu_config_assign source text
+#   (ignored for `default`)
 #
 # @returns None (always 0)
 # bash-ide parse-func-sig
@@ -1099,6 +1106,114 @@ __bu_config_mark_applied()
         BU_CONFIG_SOURCE_FILE[$name]=$file
     fi
     __BU_CONFIG_APPLIED[$name]=${!name-}
+    return 0
+}
+
+# Set a registered setting from code in the current shell and record who set
+# it, e.g. for a command-line override or a value derived from another
+# setting. A plain assignment would be reported as origin `shell`. Nothing is
+# persisted (`bu set-config` does that), and a later shell edit of the
+# variable is reported as `shell` again.
+#
+# @arg $1 {string} name Setting name (must be registered)
+# @arg $2 {string} value Value, checked and mapped by bu_config_validate_value
+# @option --origin LABEL (required): who set it, e.g. `runtime`
+# @option --source TEXT (optional): what exactly set it, e.g. `myapp --color`
+# @set BU_RET the stored value (mapped form for name:mapped enum entries)
+#
+# @returns
+# - Exit code: 0 if set, 1 (with an error logged and the setting unchanged) on
+#   a bad option, an unregistered name or an invalid value
+#
+# @example
+# ```bash
+# bu_config_assign MYAPP_COLOR "$color" --origin runtime --source "myapp --color"
+# ```
+# bash-ide parse-func-sig
+bu_config_assign()
+{
+    if (($# < 2))
+    then
+        bu_basic_log_err "bu_config_assign: usage: bu_config_assign NAME VALUE --origin LABEL [--source TEXT]"
+        return 1
+    fi
+    local -r name=$1
+    local value=$2
+    local origin= source=
+    shift 2
+    while (($#))
+    do
+        case "$1" in
+        --origin|--source)
+            if (($# < 2))
+            then
+                bu_basic_log_err "bu_config_assign: $name: $1 needs a value"
+                return 1
+            fi
+            if [[ "$1" == --origin ]]
+            then
+                origin=$2
+            else
+                source=$2
+            fi
+            shift 2
+            ;;
+        *)
+            bu_basic_log_err "bu_config_assign: $name: unrecognized option[$1]"
+            return 1
+            ;;
+        esac
+    done
+    if [[ -z "$origin" ]]
+    then
+        bu_basic_log_err "bu_config_assign: $name: --origin is required"
+        return 1
+    fi
+    if [[ "${BU_CONFIG_PROPERTIES[$name,registered]:-}" != true ]]
+    then
+        bu_basic_log_err "bu_config_assign: $name is not a registered setting"
+        return 1
+    fi
+    if ! bu_config_validate_value "$name" "$value"
+    then
+        bu_basic_log_err "bu_config_assign: invalid value[$value] for $name: $BU_RET"
+        return 1
+    fi
+    value=$BU_RET
+    printf -v "$name" '%s' "$value" || return 1
+    __bu_config_mark_applied "$name" "$origin" "$source"
+    BU_RET=$value
+    return 0
+}
+
+# Who set a registered setting's current value, as `bu get-config` reports it.
+#
+# @arg $1 {string} name Setting name
+# @set BU_RET `(origin source)`. origin: `shell`, `default`, `env`, `local`,
+#   `site`, `callback`, `layer`, a --settings-file label, or a
+#   `bu_config_assign --origin` label. source: the settings file, or the
+#   `bu_config_assign --source` text; empty when unknown and always for
+#   `shell` and `default`. `()` for an unregistered name
+#
+# @returns
+# - Exit code: 0 for a registered setting, 1 otherwise
+# bash-ide parse-func-sig
+bu_config_provenance()
+{
+    local -r name=${1:-}
+    local origin source=
+    if [[ "${BU_CONFIG_PROPERTIES[$name,registered]:-}" != true ]]
+    then
+        BU_RET=()
+        return 1
+    fi
+    __bu_config_origin "$name"
+    origin=$BU_RET
+    case "$origin" in
+    shell|default) ;; # a recorded file no longer describes the value
+    *) source=${BU_CONFIG_SOURCE_FILE[$name]:-} ;;
+    esac
+    BU_RET=("$origin" "$source")
     return 0
 }
 

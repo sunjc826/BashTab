@@ -120,7 +120,9 @@ local -r assign_re='^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)='
 local file i
 for file in "${BU_CONFIG_SOURCE_FILE[@]}"
 do
-    [[ -v "assign_line[$file,]" ]] && continue
+    # Not [[ -v ]]: before Bash 5 it expands the subscript again, and $file may
+    # be the free text of `bu_config_assign --source`
+    [[ -n "${assign_line[$file,]:-}" ]] && continue
     assign_line[$file,]=scanned
     [[ -r "$file" ]] || continue
     mapfile -t file_lines < "$file"

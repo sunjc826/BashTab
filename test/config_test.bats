@@ -36,6 +36,51 @@ function test_config_register_and_validate { #@test
     assert_failure
 }
 
+function test_config_assign_records_provenance { #@test
+    bu_config_register BU_TEST_WIDGET --default 3 --enum one:1 two:2 three:3 enum--
+
+    bu_config_assign BU_TEST_WIDGET two --origin runtime --source "test --set"
+    assert_equal "$BU_RET" 2
+    assert_equal "$BU_TEST_WIDGET" 2
+    bu_config_provenance BU_TEST_WIDGET
+    assert_equal "${#BU_RET[@]}|${BU_RET[0]}|${BU_RET[1]}" "2|runtime|test --set"
+
+    # Rejected calls leave the value and its provenance alone (no `run`: it
+    # would hide a change in its subshell)
+    local err="$BATS_TEST_TMPDIR/err"
+    ! bu_config_assign BU_TEST_WIDGET four --origin other 2>"$err" || fail "invalid value accepted"
+    run cat "$err"
+    assert_output --partial "one:1 two:2 three:3"
+    ! bu_config_assign BU_TEST_WIDGET one 2>/dev/null || fail "missing --origin accepted"
+    ! bu_config_assign BU_TEST_WIDGET one --origin 2>/dev/null || fail "--origin without a value accepted"
+    ! bu_config_assign BU_TEST_WIDGET one --origin other --bogus 2>/dev/null || fail "unknown option accepted"
+    assert_equal "$BU_TEST_WIDGET" 2
+    bu_config_provenance BU_TEST_WIDGET
+    assert_equal "${BU_RET[0]}|${BU_RET[1]}" "runtime|test --set"
+
+    # A later shell edit is reported as such, without the stale source
+    BU_TEST_WIDGET=1
+    bu_config_provenance BU_TEST_WIDGET
+    assert_equal "${#BU_RET[@]}|${BU_RET[0]}|${BU_RET[1]}" "2|shell|"
+
+    ! bu_config_assign BU_TEST_UNREGISTERED x --origin runtime 2>/dev/null || fail "unregistered name accepted"
+    [[ ! -v BU_TEST_UNREGISTERED ]] || fail "unregistered name was set"
+    ! bu_config_provenance BU_TEST_UNREGISTERED || fail "unregistered name has provenance"
+    assert_equal "${#BU_RET[@]}" 0
+}
+
+function test_get_config_assign_source_is_literal { #@test
+    # Only Bash 4.4 ever expanded it (in a [[ -v ]] subscript)
+    local marker="$BATS_TEST_TMPDIR/expanded"
+    export marker
+    bu_config_register BU_TEST_WIDGET --default 3
+    bu_config_assign BU_TEST_WIDGET 4 --origin runtime --source 'test --set=$(touch "$marker")'
+    run bu get-config BU_TEST_WIDGET --format tsv
+    assert_success
+    assert_output --partial 'test --set=$(touch "$marker")'
+    [[ ! -e "$marker" ]] || fail "the source text was executed"
+}
+
 function test_config_register_bool { #@test
     bu_config_register BU_TEST_FLAG --bool --default false
     bu_config_validate_value BU_TEST_FLAG true
