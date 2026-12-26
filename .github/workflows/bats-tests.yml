@@ -68,6 +68,13 @@ jobs:
         if: matrix.test-file == 'test/bind_x_test.bats' || matrix.test-file == 'test/tab_backend_test.bats'
         run: sudo apt-get install -y -qq tmux fzf
 
+      # tree-sitter 0.25.0 is compiled at install and does not build against
+      # Node 24, the runner's default (its headers need C++20).
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Install pnpm
         run: npm install -g pnpm
 
