@@ -239,6 +239,12 @@ __column_test_rows() {
     jq -r '[.column, .type, .source, (.observed // "null")] | join("|")' "$1"
 }
 
+# Pipe sidecars are keyed by the pipe's inode, read from procfs. Without it
+# (macOS) none is written and columns are inferred from the records.
+__column_test_require_procfs() {
+    [[ -r "/proc/$BASHPID/stat" && -L "/proc/$BASHPID/fd/1" ]] || skip "needs procfs"
+}
+
 # Stands in for a bu stage: record a sidecar on its own stdout pipe.
 # $1: pgid to record (empty = the real one), $2: stage
 __column_test_forge() {
@@ -254,6 +260,7 @@ __column_test_forge() {
 }
 
 function test_column_pipe_declared_with_observed_types { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     bu get-widget | bu where up -eq true | bu get-column --format jsonl > "$out"
@@ -265,6 +272,7 @@ host|string|declared|absent"
 }
 
 function test_column_pipe_mixed_types_and_undeclared_field { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     bu get-widget | bu get-column --format jsonl > "$out"
@@ -295,6 +303,7 @@ function test_column_pipe_regular_file_stdin { #@test
 }
 
 function test_column_pipe_empty_stream_observes_nothing { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     bu get-widget | bu where name -eq nobody | bu get-column --format jsonl > "$out"
@@ -306,6 +315,7 @@ host|string|declared|null"
 }
 
 function test_column_pipe_forged_sidecar_same_pgid { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     __column_test_forge '' 'bu get-widget' | bu get-column --format jsonl > "$out"
@@ -317,6 +327,7 @@ host|string|declared|absent"
 }
 
 function test_column_pipe_forged_sidecar_other_pgid_rejected { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     __column_test_forge 1 'bu get-widget' | bu get-column --format jsonl > "$out" 2>/dev/null
@@ -327,6 +338,7 @@ lag|int|inferred|int"
 }
 
 function test_column_pipe_sidecars_consumed { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     local -a left=()
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
@@ -337,6 +349,7 @@ function test_column_pipe_sidecars_consumed { #@test
 }
 
 function test_column_pipe_metadata_switch_and_placeholder { #@test
+    __column_test_require_procfs
     local -a left=()
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     BU_OUT_PIPE_METADATA=false bu get-widget | cat > /dev/null
@@ -358,10 +371,15 @@ function test_column_pipe_metadata_switch_and_placeholder { #@test
     [[ ! -e "${left[0]}" ]]
 }
 
-function test_column_pipemeta_read_and_pgid { #@test
-    local file="$BATS_TEST_TMPDIR/sidecar" pgid=
+function test_column_pipemeta_pgid { #@test
+    __column_test_require_procfs
+    local pgid=
     __bu_pipemeta_pgid "$BASHPID" pgid
     assert_equal "$pgid" "$(ps -o pgid= -p "$BASHPID" | tr -d ' ')"
+}
+
+function test_column_pipemeta_read { #@test
+    local file="$BATS_TEST_TMPDIR/sidecar"
     printf 'pgid 42\nupstream 7\nstage bu select a,b\n' > "$file"
     __bu_pipemeta_read "$file" 42
     assert_equal "${BU_RET[0]}" 'bu select a,b'
@@ -464,6 +482,7 @@ n|any|||declared"
 }
 
 function test_columns_from_live_pipe { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     __column_test_register_gadget
@@ -484,6 +503,7 @@ n|any|declared|int"
 }
 
 function test_column_get_member_joins_declared_columns { #@test
+    __column_test_require_procfs
     local out="$BATS_TEST_TMPDIR/out.jsonl"
     BU_OUT_DIR="$BATS_TEST_TMPDIR/out"
     bu get-widget | bu get-member --format jsonl > "$out"
