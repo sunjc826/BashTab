@@ -1321,6 +1321,150 @@ function test_command_scan_lazy_defers_to_first_dispatch { #@test
     assert_output --partial 'pending=false'
 }
 
+function test_command_headers_batch_quoting { #@test
+    # awk's output is eval'ed: header values and paths must survive verbatim
+    # and never be expanded, with every awk around (BSD awk's split() also
+    # splits at newlines, so multi-header blocks are the interesting case).
+    local dir="$BATS_TEST_TMPDIR/it's a dir"
+    mkdir -p "$dir"
+    local -a values=(
+        "it's" "''x''" "'" 'back\\slash \\\\ \\n' 'a & b' "\$(touch '$BATS_TEST_TMPDIR/pwned')"
+        "\`touch '$BATS_TEST_TMPDIR/pwned'\`" 'say "hi"'
+    )
+    local expected= value awk_path
+    {
+        echo '#!/usr/bin/env bash'
+        for value in "${values[@]}"; do printf '# Note: %s\n' "$value"; done
+    } > "$dir/a b.sh"
+    for value in "${values[@]}"; do expected+=${expected:+$'\n'}$'Note\t'$value; done
+    printf '# Dispatch: execute\n# Synopsis: s\n# Dispatch: source\n' > "$dir/last.sh"
+    printf 'no headers\n' > "$dir/none.sh"
+
+    for awk_path in gawk mawk /usr/bin/awk "busybox awk"
+    do
+        command -v "${awk_path%% *}" >/dev/null || continue
+        # shellcheck disable=SC2086
+        awk() { command $awk_path "$@"; }
+        __bu_command_headers_batch "$dir" "a b.sh" last.sh none.sh
+        unset -f awk
+        assert_equal "${__BU_COMMAND_HEADER_BLOCK["$dir/a b.sh"]}" "$expected"
+        assert_equal "${__BU_COMMAND_HEADER_BLOCK["$dir/last.sh"]}" $'Dispatch\texecute\nSynopsis\ts\nDispatch\tsource'
+        assert_equal "${__BU_COMMAND_HEADER_DISPATCH["$dir/last.sh"]}" source
+        assert_equal "${__BU_COMMAND_HEADER_BLOCK["$dir/none.sh"]}" ""
+        assert_equal "${__BU_COMMAND_HEADER_PARSED["$dir/none.sh"]}" 1
+    done
+    assert [ ! -e "$BATS_TEST_TMPDIR/pwned" ]
+}
+
+function test_command_headers_batch_repeated_and_unreadable_paths { #@test
+    # A path listed twice (nested search dirs) must not double its block, and
+    # a file awk cannot open must not cost the other files their headers.
+    local dir=$BATS_TEST_TMPDIR
+    printf '# Dispatch: source\n# Column: a\n' > "$dir/one.sh"
+    printf '# Synopsis: secret\n' > "$dir/bad.sh"
+    printf '# Synopsis: two\n' > "$dir/two.sh"
+    chmod 000 "$dir/bad.sh"
+
+    __bu_command_headers_batch_paths "$dir/one.sh" "$dir/bad.sh" "$dir/gone.sh" "$dir/two.sh" "$dir/one.sh"
+    assert_equal "${__BU_COMMAND_HEADER_BLOCK[$dir/one.sh]}" $'Dispatch\tsource\nColumn\ta'
+    assert_equal "${__BU_COMMAND_HEADER_BLOCK[$dir/two.sh]}" $'Synopsis\ttwo'
+    assert_equal "${__BU_COMMAND_HEADER_PARSED[$dir/gone.sh]}" 1
+
+    # Same when awk itself fails: files are then parsed one by one.
+    awk() { (($# > 2)) && return 2; command awk "$@"; }
+    __bu_command_headers_batch_paths "$dir/one.sh" "$dir/two.sh"
+    unset -f awk
+    assert_equal "${__BU_COMMAND_HEADER_BLOCK[$dir/two.sh]}" $'Synopsis\ttwo'
+    assert_equal "${__BU_COMMAND_HEADER_DISPATCH[$dir/one.sh]}" source
+}
+
+function test_command_dirs_candidates_groups_by_dir { #@test
+    # Shared finds: each file maps back to the dir it was found under, in
+    # argument order, with that dir's own recursion flag and .bashtabignore.
+    local d=$BATS_TEST_TMPDIR
+    mkdir -p "$d/outer/inner" "$d/flat/deep"
+    touch "$d/outer/a.sh" "$d/outer/_helper.sh" "$d/outer/inner/b c.sh" "$d/outer/inner/skip.sh"
+    touch "$d/flat/f.sh" "$d/flat/deep/g.sh"
+    echo 'skip*' > "$d/outer/inner/.bashtabignore"
+    BU_COMMAND_SEARCH_DIR_RECURSIVE[$d/flat]=false
+
+    # A missing dir makes find fail; that must not abort under errexit.
+    set -e
+    __bu_command_dirs_candidates "$d/flat" "$d/missing" "$d/outer/inner" "$d/outer" "$d/flat"
+    set +e
+    local -a got=("${BU_RET[@]}")
+    assert_equal "${#got[@]}" 5
+    assert_equal "${got[0]}" "$d/flat"$'\t'f.sh
+    assert_equal "${got[1]}" "$d/outer/inner"$'\t'"b c.sh"
+    # outer's ignore list does not apply to it: skip.sh is listed there
+    assert_equal "$(printf '%s\n' "${got[@]:2}" | LC_ALL=C sort)" \
+        "$(printf '%s\t%s\n' "$d/outer" a.sh "$d/outer" "inner/b c.sh" "$d/outer" inner/skip.sh)"
+
+    __bu_command_dir_candidates "$d/outer/inner"
+    assert_equal "${BU_RET[*]}" "b c.sh"
+    unset 'BU_COMMAND_SEARCH_DIR_RECURSIVE[$d/flat]'
+}
+
+function test_command_compat_probe_off { #@test
+    # BU_COMMAND_COMPAT_PROBE=false: a gated command registers unprobed, a
+    # cache saved by a probing shell does not hide it, and the cache saved
+    # without probes does not make it available once probing is back on.
+    local dir=$BATS_TEST_TMPDIR
+    mkdir -p "$dir/commands"
+    cat > "$dir/commands/gated-cmd.sh" <<EOF
+#!/usr/bin/env bash
+if [[ "\$1" == "--is-compatible" ]]; then touch "$dir/probed"; echo "need x"; exit 1; fi
+EOF
+    chmod +x "$dir/commands/gated-cmd.sh"
+    printf 'bu_preinit_register_user_defined_subcommand_dir "%s/commands"\n' "$dir" > "$dir/probetest_preinit.sh"
+    cat > "$dir/activate.sh" <<EOF
+export BU_OUT_DIR="$dir/out" BU_TOP_LEVEL_MODULE=probetest BU_COMMAND_CACHE_ENABLED=true
+export BU_MODULE_LIST="probetest:1:$dir/probetest_preinit.sh;"
+source "$DIR/../bu_entrypoint.sh" >/dev/null 2>&1
+bu_mark_load_complete 2>/dev/null
+echo "command=\${BU_COMMANDS[gated-cmd]:+yes} pending=\${BU_COMMAND_PROPERTIES[gated-cmd,compat_pending]:+yes} unavailable=\${BU_COMMAND_UNAVAILABLE[gated-cmd]:-}"
+EOF
+    local bu_env=(env -u BU_COMMAND_COMPAT_PROBE -u BU_COMMAND_SCAN_LAZY)
+    local step
+    for step in true false
+    do
+        # The second round starts from a cache saved without probes
+        rm -rf "$dir/out" "$dir/probed"
+        if "$step"; then
+            run "${bu_env[@]}" bash "$dir/activate.sh"
+            assert_output "command= pending= unavailable=need x"
+            assert [ -e "$dir/probed" ]
+            rm -f "$dir/probed"
+        fi
+        run "${bu_env[@]}" BU_COMMAND_COMPAT_PROBE=false bash "$dir/activate.sh"
+        assert_output "command=yes pending= unavailable="
+        assert [ ! -e "$dir/probed" ]
+        run compgen -G "$dir/out/cache/compat-*.cache"
+        if "$step"; then assert_success; else assert_failure; fi
+    done
+    run "${bu_env[@]}" bash "$dir/activate.sh"
+    assert_output "command= pending= unavailable=need x"
+}
+
+function test_command_scan_runs_once_per_activation { #@test
+    # Early init only appends PATH; the one full scan is __bu_init_env's.  The
+    # deferred pass must not save a compat cache: nothing was probed.
+    run env -u BU_MODULE_LIST -u BU_TOP_LEVEL_MODULE -u BU_COMMAND_SCAN_LAZY \
+        BU_OUT_DIR="$BATS_TEST_TMPDIR/out" BU_COMMAND_COMPAT_PROBE=true bash -c '
+        source "$1"/bu_entrypoint.sh >/dev/null 2>&1
+        echo "pending=$__BU_COMMAND_SCAN_PENDING"
+        BU_COMMANDS=()
+        rm -f "$BU_CACHE_DIR"/compat-*.cache
+        source "$BU_DIR"/lib/core/bu_core_early_init.sh
+        echo "early commands=${#BU_COMMANDS[@]} pending=$__BU_COMMAND_SCAN_PENDING"
+        compgen -G "$BU_CACHE_DIR/compat-*.cache" || echo no-compat-cache
+    ' _ "$DIR/.."
+    assert_success
+    assert_line "pending=false"
+    assert_line "early commands=0 pending=true"
+    assert_line "no-compat-cache"
+}
+
 # ===========================================================================
 # bu new-command scaffolding: --source vs --source-isolated
 # ===========================================================================

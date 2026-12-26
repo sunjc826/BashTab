@@ -34,22 +34,24 @@ __bu_command_dispatch_decl()
     return 0
 }
 
-# List the command candidates of a command search dir, decided from the file
-# name alone so no other file in it is opened: a BU_COMMAND_FILE_EXTENSIONS
+# List the command candidates of command search dirs, decided from the file
+# name alone so no other file in them is opened: a BU_COMMAND_FILE_EXTENSIONS
 # extension, not a dotfile, not a `_*` helper (which includes the generated
 # __bu_entrypoint_decl.sh), not matched by the dir's .bashtabignore (one glob
 # per line, tried against the relative path and the basename; # comments and
-# blank lines are ignored).  BU_COMMAND_SEARCH_DIR_RECURSIVE=false limits it
-# to the dir itself.
+# blank lines are ignored).  BU_COMMAND_SEARCH_DIR_RECURSIVE=false limits a
+# dir to itself.  All dirs share at most two finds (recursive or not): one
+# process per dir would be most of the cost.
 #
-# @arg $1 {string} dir Command search dir
-# @set BU_RET candidate paths, relative to the dir
+# @arg $@ {string} dirs... Command search dirs (one given twice is reported once)
+# @set BU_RET "dir<TAB>relative path" per candidate, grouped by dir in argument order
 # bash-ide parse-func-sig
-__bu_command_dir_candidates()
+__bu_command_dirs_candidates()
 {
-    local -r dir=$1
-    local -a find_opts=() name_opts=() ignore_patterns=() files=()
-    local ext line file file_name pat is_ignored
+    local -a name_opts=() dirs=() recursive_dirs=() flat_dirs=() ignore_patterns=() files=()
+    local -A seen=() dir_files=()
+    local dir ext line file file_name pat is_ignored
+    local found=
     BU_RET=()
     for ext in "${BU_COMMAND_FILE_EXTENSIONS[@]}"
     do
@@ -57,38 +59,78 @@ __bu_command_dir_candidates()
         name_opts+=(-name "*.$ext")
     done
     ((${#name_opts[@]})) || return 0
-    if ! "${BU_COMMAND_SEARCH_DIR_RECURSIVE[$dir]:-true}"; then
-        find_opts+=(-maxdepth 1)
-    fi
-    find_opts+=(-type f)
 
-    if [[ -f "$dir/.bashtabignore" ]]; then
-        while IFS= read -r line; do
-            line=${line%%#*}               # strip # comments
-            line=${line#"${line%%[![:space:]]*}"}  # ltrim
-            line=${line%"${line##*[![:space:]]}"}  # rtrim
-            [[ -n "$line" ]] && ignore_patterns+=("$line")
-        done < "$dir/.bashtabignore"
-    fi
-
-    while IFS= read -r file
+    for dir in "$@"
     do
-        file_name=${file##*/}
-        case "$file_name" in
-        _*|.*)
-            continue
-            ;;
-        esac
-        is_ignored=false
-        for pat in "${ignore_patterns[@]}"; do
-            if [[ "$file" == $pat || "$file_name" == $pat ]]; then
-                is_ignored=true
-                break
-            fi
+        [[ -z "$dir" || -n "${seen[$dir]:-}" ]] && continue
+        seen[$dir]=1
+        dirs+=("$dir")
+        if "${BU_COMMAND_SEARCH_DIR_RECURSIVE[$dir]:-true}"; then
+            recursive_dirs+=("$dir")
+        else
+            flat_dirs+=("$dir")
+        fi
+    done
+
+    # %H is the start point exactly as given, so each line maps back to its
+    # dir even when one dir is nested in another.  `|| true`: find fails when
+    # any dir is missing or unreadable, which must not abort an errexit caller.
+    if ((${#recursive_dirs[@]})); then
+        found=$(find "${recursive_dirs[@]}" -type f \( "${name_opts[@]}" \) -printf "%H\t%P\n" 2>/dev/null) || true
+    fi
+    if ((${#flat_dirs[@]})); then
+        found+=$'\n'$(find "${flat_dirs[@]}" -maxdepth 1 -type f \( "${name_opts[@]}" \) -printf "%H\t%P\n" 2>/dev/null) || true
+    fi
+    while IFS= read -r line
+    do
+        [[ -n "$line" ]] || continue
+        dir_files[${line%%$'\t'*}]+=${line#*$'\t'}$'\n'
+    done <<< "$found"
+
+    for dir in "${dirs[@]}"
+    do
+        [[ -n "${dir_files[$dir]:-}" ]] || continue
+        ignore_patterns=()
+        if [[ -f "$dir/.bashtabignore" ]]; then
+            while IFS= read -r line; do
+                line=${line%%#*}               # strip # comments
+                line=${line#"${line%%[![:space:]]*}"}  # ltrim
+                line=${line%"${line##*[![:space:]]}"}  # rtrim
+                [[ -n "$line" ]] && ignore_patterns+=("$line")
+            done < "$dir/.bashtabignore"
+        fi
+
+        mapfile -t files <<< "${dir_files[$dir]%$'\n'}"
+        for file in "${files[@]}"
+        do
+            file_name=${file##*/}
+            case "$file_name" in
+            _*|.*)
+                continue
+                ;;
+            esac
+            is_ignored=false
+            for pat in "${ignore_patterns[@]}"; do
+                if [[ "$file" == $pat || "$file_name" == $pat ]]; then
+                    is_ignored=true
+                    break
+                fi
+            done
+            "$is_ignored" || BU_RET+=("$dir"$'\t'"$file")
         done
-        "$is_ignored" || files+=("$file")
-    done < <(find "$dir" "${find_opts[@]}" \( "${name_opts[@]}" \) -printf "%P\n" 2>/dev/null)
-    BU_RET=("${files[@]}")
+    done
+    return 0
+}
+
+# Single-dir form of __bu_command_dirs_candidates.
+#
+# @arg $1 {string} dir Command search dir
+# @set BU_RET candidate paths, relative to the dir
+# bash-ide parse-func-sig
+__bu_command_dir_candidates()
+{
+    __bu_command_dirs_candidates "$1"
+    BU_RET=("${BU_RET[@]#*$'\t'}")
     return 0
 }
 
@@ -109,11 +151,33 @@ __bu_init_env_commands()
         return 0
     fi
 
-    # ── Determine whether --is-compatible probes can be skipped ──
-    local compat_cache_valid=false
-    local fingerprint
+    local dir
 
-    if "$BU_COMMAND_CACHE_LOADED"; then
+    # ── Lazy mode: defer the scan, only do PATH appends ──
+    # Nothing is probed, so the compat cache must not be touched either:
+    # saving it here would record every gated command as available.
+    if "${BU_COMMAND_SCAN_LAZY:-false}"; then
+        for dir in "${!BU_COMMAND_SEARCH_DIRS[@]}"
+        do
+            bu_env_append_path "$dir"
+        done
+        __BU_COMMAND_SCAN_PENDING=true
+        return 0
+    fi
+    # A full scan settles any deferred one
+    __BU_COMMAND_SCAN_PENDING=false
+
+    # ── Determine whether --is-compatible probes can be skipped ──
+    local compat_probe=${BU_COMMAND_COMPAT_PROBE:-true}
+    local compat_cache_valid=false
+    local fingerprint=
+
+    if ! "$compat_probe"; then
+        # Nothing is probed, so nothing is unavailable.  Drop what the command
+        # cache may have restored, and leave the compat cache alone (fingerprint
+        # stays empty, so it is not saved below either).
+        BU_COMMAND_UNAVAILABLE=()
+    elif "$BU_COMMAND_CACHE_LOADED"; then
         # Command cache was loaded — BU_COMMAND_UNAVAILABLE is already
         # populated.  Use it to skip --is-compatible probes.
         compat_cache_valid=true
@@ -125,22 +189,17 @@ __bu_init_env_commands()
         fi
     fi
 
-    local _scan_lazy=${BU_COMMAND_SCAN_LAZY:-false}
-
     # The command scan is the header cache's invalidation boundary: files may
     # have changed since the last scan, so drop the memo before re-reading.
     # No per-file stat fingerprinting needed — the scan re-reads everything.
-    if ! "$_scan_lazy"; then
-        __BU_COMMAND_HEADER_BLOCK=()
-        __BU_COMMAND_HEADER_PARSED=()
-        __BU_COMMAND_HEADER_DISPATCH=()
-        for _column_command in "${!__BU_COLUMN_FILES[@]}"; do
-            unset 'BU_OUT_PRODUCER_COLUMNS[$_column_command]'
-        done
-        __BU_COLUMN_FILES=()
-    fi
+    __BU_COMMAND_HEADER_BLOCK=()
+    __BU_COMMAND_HEADER_PARSED=()
+    __BU_COMMAND_HEADER_DISPATCH=()
+    for _column_command in "${!__BU_COLUMN_FILES[@]}"; do
+        unset 'BU_OUT_PRODUCER_COLUMNS[$_column_command]'
+    done
+    __BU_COLUMN_FILES=()
 
-    local dir
     local file
     local convert_file_to_subcommand
     local command
@@ -148,55 +207,52 @@ __bu_init_env_commands()
     # per bucket after the full scan, not one warning per command).
     local -a _pipeline_contract_missing=()
     local -a _pipeline_contract_missing_fields=()
+
+    # ── Discover and parse the candidates of every dir in one batch ──
+    # Candidates are decided from the file name alone, so no other file in the
+    # directories is ever opened.  One find (per recursion mode), one header
+    # awk and one compat grep cover all dirs, so the registration loop below
+    # only reads their results (no per-file or per-dir fork).
+    local -a _candidates=() _candidate_paths=() _dir_files=()
+    local -A _dir_start=() _dir_count=() _compat_files=()
+    local _candidate _candidate_path _i
+    __bu_command_dirs_candidates "${!BU_COMMAND_SEARCH_DIRS[@]}"
+    _candidates=("${BU_RET[@]}")
+    for _i in "${!_candidates[@]}"
+    do
+        _candidate=${_candidates[_i]}
+        dir=${_candidate%%$'\t'*}
+        _candidate_path=$dir/${_candidate#*$'\t'}
+        # Candidates are grouped by dir: remember each dir's slice
+        : "${_dir_start[$dir]:=$_i}"
+        _dir_count[$dir]=$((_i - ${_dir_start[$dir]} + 1))
+        _candidate_paths+=("$_candidate_path")
+        if [[ ! -e "${_candidate_path%/*}"/__bu_entrypoint_decl.sh ]]
+        then
+            bu_gen_substitute BU_DIR <"$BU_LIB_TEMPLATE_DIR"/bu_entrypoint_decl_template.sh >"${_candidate_path%/*}"/__bu_entrypoint_decl.sh
+        fi
+    done
+
+    __bu_command_headers_batch_paths "${_candidate_paths[@]}"
+
+    # Scripts declaring --is-compatible.  Left empty when probing is off, so
+    # gated scripts register like any other.
+    if "$compat_probe" && ((${#_candidate_paths[@]}))
+    then
+        while IFS= read -r _candidate_path
+        do
+            _compat_files[$_candidate_path]=1
+        done < <(grep -lE -- '--is-compatible[)"]' "${_candidate_paths[@]}" 2>/dev/null)
+    fi
+
     for dir in "${!BU_COMMAND_SEARCH_DIRS[@]}"
     do
         bu_env_append_path "$dir"
-
-        # ── Lazy mode: defer the scan body, only do PATH appends ──
-        if "$_scan_lazy"; then
-            continue
-        fi
+        [[ -n "${_dir_count[$dir]:-}" ]] || continue
 
         convert_file_to_subcommand=${BU_COMMAND_SEARCH_DIRS[$dir]}
-        # Candidates are decided from the file name alone, so no other file
-        # in the directory is ever opened.  Their headers are then
-        # batch-parsed in a single awk process so the per-file registration
-        # loop below only reads the memo (no per-file awk fork).
-        __bu_command_dir_candidates "$dir"
-        local -a _dir_files=("${BU_RET[@]}")
-        local _dir_file file_dir
-        for _dir_file in "${_dir_files[@]}"
-        do
-            case "$_dir_file" in
-            */*) file_dir=${_dir_file%/*} ;;
-            *)   file_dir=. ;;
-            esac
-            if [[ ! -e "$dir"/"$file_dir"/__bu_entrypoint_decl.sh ]]
-            then
-                bu_gen_substitute BU_DIR <"$BU_LIB_TEMPLATE_DIR"/bu_entrypoint_decl_template.sh >"$dir"/"$file_dir"/__bu_entrypoint_decl.sh
-            fi
-        done
-
-        __bu_command_headers_batch "$dir" "${_dir_files[@]}"
-
-        # Batch-detect --is-compatible scripts with a single grep so the
-        # per-file loop below does a pure membership test (no per-file fork).
-        local -A _dir_compat_files=()
-        if ((${#_dir_files[@]}))
-        then
-            local -a _compat_paths=()
-            local _cr
-            for _cr in "${_dir_files[@]}"
-            do
-                _compat_paths+=("$dir/$_cr")
-            done
-            local _cf
-            while IFS= read -r _cf
-            do
-                _dir_compat_files[$_cf]=1
-            done < <(grep -lE -- '--is-compatible[)"]' "${_compat_paths[@]}" 2>/dev/null)
-        fi
-
+        _dir_files=("${_candidates[@]:${_dir_start[$dir]}:${_dir_count[$dir]}}")
+        _dir_files=("${_dir_files[@]#*$'\t'}")
         for file in "${_dir_files[@]}"
         do
             local script_path=$dir/$file
@@ -221,7 +277,7 @@ __bu_init_env_commands()
             # If the script declares --is-compatible, run it to check.
             # Scripts without it are assumed compatible (backward compat).
             # Matches both case-style (--is-compatible)) and if-style (--is-compatible").
-            if [[ -n "${_dir_compat_files[$script_path]:-}" ]]; then
+            if [[ -n "${_compat_files[$script_path]:-}" ]]; then
                 if $compat_cache_valid; then
                     # Cache hit — check if this command was marked unavailable
                     if [[ -n "${BU_COMMAND_UNAVAILABLE[$command]:-}" ]]; then
@@ -317,10 +373,6 @@ __bu_init_env_commands()
     if "$BU_COMMAND_CACHE_ENABLED" && ! "$BU_COMMAND_CACHE_LOADED" && ! $compat_cache_valid && ! "$BU_COMMAND_COMPAT_DEFERRED" && [[ -n "$fingerprint" ]]; then
         bu_cap_cache_save "$fingerprint"
     fi
-
-    if "$_scan_lazy"; then
-        __BU_COMMAND_SCAN_PENDING=true
-    fi
 }
 
 # Run the deferred command-registry scan if BU_COMMAND_SCAN_LAZY deferred it.
@@ -336,8 +388,15 @@ bu_ensure_command_scan()
     __BU_COMMAND_SCAN_PENDING=false
     # Temporarily clear lazy mode so __bu_init_env_commands runs the scan
     local _saved=${BU_COMMAND_SCAN_LAZY:-}
+    local -r _saved_path=$PATH
     BU_COMMAND_SCAN_LAZY=false
     __bu_init_env_commands
+    if [[ "$_saved" != true ]]; then
+        # Not deferred by the user but by early init: a module pre-init is
+        # dispatching.  __bu_init_env appends the dirs once all are registered;
+        # appending the ones known so far here would change the PATH order.
+        PATH=$_saved_path
+    fi
     if [[ -n "$_saved" ]]; then
         BU_COMMAND_SCAN_LAZY=$_saved
     else
@@ -354,6 +413,9 @@ bu_ensure_command_scan()
     fi
 }
 
-__bu_init_env_commands
+# PATH appends only: the full scan runs once, in __bu_init_env, after the
+# module pre-inits have registered their dirs.  A pre-init that dispatches `bu`
+# before then triggers it through bu_ensure_command_scan.
+BU_COMMAND_SCAN_LAZY=true __bu_init_env_commands
 # Get bu_impl.sh on PATH so that bu can be called
 bu_env_append_path "$BU_LIB_BINSRC_DIR"

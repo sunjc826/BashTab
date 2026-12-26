@@ -574,6 +574,7 @@ bu_mark_load_complete                     # saves cache (no-op if loaded)
 - **After adding/removing commands**: `bu clear-cache myproject` then re-activate
 - **List caches**: `bu get-cache`
 - **Disable caching**: set `export BU_COMMAND_CACHE_ENABLED=false` before sourcing (forces scan-always-fresh for dynamic module systems)
+- **Disable `--is-compatible` probes**: set `export BU_COMMAND_COMPAT_PROBE=false` before sourcing. Gated commands then register like any other and fail in their own body when a dependency is missing; with caching off, probes otherwise cost one bash per gated command at every activation
 - **Relocate output**: set `export BU_OUT_DIR=/path/to/dir` before sourcing; BU_CACHE_DIR, BU_LOG_DIR, BU_TMP_DIR, and BU_HISTORY all derive from it
 
 ## Code Documentation

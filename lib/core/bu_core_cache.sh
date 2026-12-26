@@ -162,6 +162,14 @@ __bu_try_load_command_cache()
         return 0
     fi
 
+    # A cache saved with probing off lists no unavailable command because none
+    # was probed.  Once probing is back on it is a miss, or the commands it
+    # should hide would stay visible until `bu clear-cache`.
+    if "${BU_COMMAND_COMPAT_PROBE:-true}" && grep -qxF '# compat-probe: off' "$cache_file"; then
+        bu_log_warn "Command cache: ${cache_file##*/} was saved without --is-compatible probes — will do a full scan"
+        return 0
+    fi
+
     bu_log_info "Command cache: hit (${cache_file##*/})"
     # shellcheck disable=SC1090
     if ! source "$cache_file"; then
@@ -207,6 +215,7 @@ __bu_save_command_cache()
         printf '# Caches command-search directories, recursion flags, and\n'
         printf '# --is-compatible probe results.  BU_COMMANDS is rebuilt\n'
         printf '# from find on every activation — no stale paths possible.\n'
+        "${BU_COMMAND_COMPAT_PROBE:-true}" || printf '# compat-probe: off\n'
         echo
         declare -p BU_COMMAND_SEARCH_DIRS
         declare -p BU_COMMAND_SEARCH_DIR_RECURSIVE

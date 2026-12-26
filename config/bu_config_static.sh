@@ -32,6 +32,13 @@ bu_config_register BU_EXIT_HANDLER_VSCODE_POPUP --bool --default false \
 bu_config_register BU_COMMAND_CACHE_ENABLED --bool --default true \
     --hint "Cache the command registry between activations (false: scan every time)"
 
+# Set to false to never run --is-compatible probes: gated commands register
+# like any other and fail in their own body when a dependency is missing.
+# Probes cost one bash per gated command, run at activation with a PATH that
+# may be incomplete, and are only cached when BU_COMMAND_CACHE_ENABLED is on.
+bu_config_register BU_COMMAND_COMPAT_PROBE --bool --default true \
+    --hint "Run --is-compatible probes to hide commands whose dependencies are missing (false: never probe)"
+
 bu_config_register BU_PROC_SCRATCH_ENABLED --bool --default false \
     --hint "Capture command output through a per-shell fifo and scratch file instead of a subshell (default false: --str keeps all output with trailing newlines stripped; --spaces returns every word)"
 

@@ -67,6 +67,9 @@ ${BU_TPUT_BOLD}CACHE LIFECYCLE${BU_TPUT_RESET}
     Disable caching entirely with BU_COMMAND_CACHE_ENABLED=false (dynamic module
     systems), or relocate the whole output tree with BU_OUT_DIR.
 
+    BU_COMMAND_COMPAT_PROBE=false never runs --is-compatible probes: commands
+    with missing dependencies stay listed and fail when run.
+
 ${BU_TPUT_BOLD}THIS MACHINE${BU_TPUT_RESET}
     top-level module:  $_top_module
     cache directory:   $_cache_dir

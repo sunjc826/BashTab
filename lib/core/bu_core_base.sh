@@ -468,56 +468,81 @@ __bu_command_header_get_all()
     return 0
 }
 
-# Parse the headers of many command scripts in a single awk process (batch
-# mode), populating the memoized header cache.  Called once per search
-# directory during the command scan so the per-file registration loop does
-# not fork an awk per file.
+# Parse the headers of many command scripts under one directory in a single
+# awk process.  Thin wrapper over __bu_command_headers_batch_paths.
 #
 # @arg $1 {string} dir Directory (prefix applied to the relative paths)
 # @arg $@ {string} args... Relative file paths within that directory
 #
 # @returns
-# - Always exits 0.  Every given path is marked parsed (empty block); the
-#   awk pass fills in blocks for files that actually declare headers.
+# - Always exits 0.
 # bash-ide parse-func-sig
 __bu_command_headers_batch()
 {
     local -r dir=$1
     shift
+    __bu_command_headers_batch_paths "${@/#/"$dir/"}"
+}
 
-    # Mark every candidate parsed with an empty block; the awk below fills in
-    # the real blocks for files that declare headers.
-    local _rel
-    for _rel in "$@"
-    do
-        __BU_COMMAND_HEADER_BLOCK["$dir/$_rel"]=
-        __BU_COMMAND_HEADER_PARSED["$dir/$_rel"]=1
-        __BU_COMMAND_HEADER_DISPATCH["$dir/$_rel"]=
-    done
-    (($# == 0)) && return 0
+# Parse the headers of many command scripts in a single awk process,
+# populating the memoized header cache.  The command scan calls it once for
+# the candidates of every search directory, so the per-file registration loop
+# does not fork an awk per file.
+#
+# awk builds each file's header block itself and prints one quoted
+# associative-array assignment per cache, eval'ed in a single step.  A bash
+# `while read` loop over one line per header would read its pipe one byte per
+# syscall and cost several times the awk pass on large command directories.
+#
+# @arg $@ {string} args... Paths of the command scripts
+#
+# @returns
+# - Always exits 0.  Every given path is marked parsed (empty block); the
+#   awk pass fills in blocks for files that actually declare headers.
+# bash-ide parse-func-sig
+__bu_command_headers_batch_paths()
+{
+    local _path
+    local _assignments
+    local -a _readable=()
+    local -a _dispatch=()
+    local -A _seen=()
 
-    local -a _full_paths=()
-    for _rel in "$@"
+    # Mark every path parsed with an empty block; the awk below fills in the
+    # real blocks for files that declare headers.  awk gets each path once (a
+    # file under nested search dirs is listed twice, and its block would be
+    # doubled) and only readable ones (an unreadable file is fatal to awk, so
+    # its END, and with it every other file's headers, would be lost).
+    for _path in "$@"
     do
-        _full_paths+=("$dir/$_rel")
-    done
-
-    # One awk over all files: print FILENAME<TAB>key<TAB>value per header.
-    # Reads past line 30 only for a contiguous Column run starting in the window.
-    while IFS=$'\t' read -r _bp _bk _bv
-    do
-        [[ -z "$_bp" ]] && continue
-        if [[ -z "${__BU_COMMAND_HEADER_BLOCK[$_bp]:+x}" ]]
+        __BU_COMMAND_HEADER_BLOCK[$_path]=
+        __BU_COMMAND_HEADER_PARSED[$_path]=1
+        __BU_COMMAND_HEADER_DISPATCH[$_path]=
+        if [[ -z "${_seen[$_path]:-}" && -r "$_path" ]]
         then
-            __BU_COMMAND_HEADER_BLOCK[$_bp]="$_bk"$'\t'"$_bv"
-        else
-            __BU_COMMAND_HEADER_BLOCK[$_bp]+=$'\n'"$_bk"$'\t'"$_bv"
+            _seen[$_path]=1
+            _readable+=("$_path")
         fi
-        # Pre-extract Dispatch for the scan's hot path.
-        [[ "$_bk" == Dispatch ]] && __BU_COMMAND_HEADER_DISPATCH[$_bp]=$_bv
-    done < <(awk '
+    done
+    ((${#_readable[@]} == 0)) && return 0
+
+    # Block per file: key<TAB>value lines in declaration order.  Dispatch is
+    # pre-extracted for the scan's hot path (the last one wins).  Reads past
+    # line 30 only for a contiguous Column run starting in the window, and
+    # skips the rest of the file after that.
+    if _assignments=$(awk '
+        # Escape s for use inside single quotes in eval (\047 is a single
+        # quote).  split/join rather than gsub: awks disagree on backslashes in
+        # a gsub replacement.  s must be one line: BSD awk also splits at
+        # newlines.
+        function escape(s,    n, i, parts, out) {
+            n = split(s, parts, "\047")
+            out = parts[1]
+            for (i = 2; i <= n; i++) out = out "\047\\\047\047" parts[i]
+            return out
+        }
         FNR == 1 { column_run = 0 }
-        FNR > 30 && !(column_run && /^#[[:space:]]*Column:[[:space:]]/) { column_run = 0; next }
+        FNR > 30 && !(column_run && /^#[[:space:]]*Column:[[:space:]]/) { nextfile }
         { column_run = ($0 ~ /^#[[:space:]]*Column:[[:space:]]/) }
         /^#[[:space:]]*[A-Za-z][A-Za-z0-9-]*:[[:space:]]/ {
             line = $0
@@ -529,9 +554,36 @@ __bu_command_headers_batch()
             val = line
             sub(/^[^:]*:[[:space:]]*/, "", val)
             sub(/[[:space:]]+$/, "", val)
-            print FILENAME "\t" key "\t" val
+            # Not a ?: in the assignment: mawk creates block[FILENAME] before
+            # evaluating the right-hand side, so `in` would always be true.
+            line = escape(key "\t" val)
+            if (FILENAME in block) block[FILENAME] = block[FILENAME] "\n" line
+            else block[FILENAME] = line
+            if (key == "Dispatch") dispatch[FILENAME] = escape(val)
         }
-    ' "${_full_paths[@]}" 2>/dev/null)
+        END {
+            printf "__BU_COMMAND_HEADER_BLOCK+=("
+            for (f in block) printf " [\047%s\047]=\047%s\047", escape(f), block[f]
+            print " )"
+            printf "__BU_COMMAND_HEADER_DISPATCH+=("
+            for (f in dispatch) printf " [\047%s\047]=\047%s\047", escape(f), dispatch[f]
+            print " )"
+        }
+    ' "${_readable[@]}" 2>/dev/null)
+    then
+        eval "$_assignments"
+        return 0
+    fi
+
+    # One file awk cannot process (removed since it was listed, or bytes that
+    # are invalid in the locale, for BSD awk) aborts the whole batch.  Parse
+    # file by file instead, so only that file goes without headers.
+    for _path in "${_readable[@]}"
+    do
+        __BU_COMMAND_HEADER_PARSED[$_path]=
+        __bu_command_header_get_all "$_path" Dispatch _dispatch
+        __BU_COMMAND_HEADER_DISPATCH[$_path]=${_dispatch[*]: -1}
+    done
     return 0
 }
 
