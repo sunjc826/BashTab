@@ -281,6 +281,46 @@ __bu_source_module_configs()
     return 0
 }
 
+# List the modules that a loaded module asked for (bu_module_require) but that
+# are not loaded, from BU_MODULE_MISSING. That variable is inherited by child
+# shells, so entries recorded for another project are left out: those whose
+# requirer is not in BU_MODULE_LIST. So are modules in BU_MODULE_LIST, which
+# another requirer found. A module missed by several requirers is listed once,
+# with the first location.
+#
+# @noargs
+#
+# @returns None (always 0)
+# @set BU_RET "name:path" entries, in recorded order
+# bash-ide parse-func-sig
+__bu_module_missing_entries()
+{
+    local -r list=";${BU_MODULE_LIST:-}"
+    local rest=${BU_MODULE_MISSING:-}
+    local entry parent name
+    local -a found=()
+    local -A seen=()
+    while [[ -n "$rest" ]]
+    do
+        entry=${rest%%;*}
+        case "$rest" in
+        *";"*) rest=${rest#*;} ;;
+        *) rest= ;;
+        esac
+        [[ "$entry" == *">"*":"* ]] || continue
+        parent=${entry%%>*}
+        entry=${entry#*>}
+        name=${entry%%:*}
+        [[ -n "$name" && -z "${seen[$name]:-}" ]] || continue
+        [[ -z "$parent" || "$list" == *";$parent:"* ]] || continue
+        [[ "$list" != *";$name:"* ]] || continue
+        seen[$name]=1
+        found+=("$entry")
+    done
+    BU_RET=("${found[@]}")
+    return 0
+}
+
 # Parse BU_MODULE_LIST and register preinit callbacks + module registry entries.
 #
 # BU_MODULE_LIST is an exported scalar of the form:

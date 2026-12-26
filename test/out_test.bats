@@ -643,7 +643,7 @@ function test_bu_get_module_non_git_path_exact_shape { #@test
     # a typed null dirty — no probe of the caller's CWD.
     local out
     out=$(BU_MODULE_LIST="alpha:1.0.0:/nonexistent/preinit.sh" bu get-module)
-    assert_equal "$out" '{"name":"alpha","rank":null,"version":"1.0.0","path":"/nonexistent/preinit.sh","describe":"","branch":"","dirty":null}'
+    assert_equal "$out" '{"name":"alpha","loaded":true,"rank":null,"version":"1.0.0","path":"/nonexistent/preinit.sh","describe":"","branch":"","dirty":null}'
 }
 
 function test_bu_get_module_git_identity { #@test
@@ -666,7 +666,7 @@ function test_bu_get_module_git_identity { #@test
     describe=$(printf '%s' "$out" | jq -r .describe)
     [[ -n "$describe" ]]
     [[ "$describe" != *-dirty ]]
-    assert_equal "$(printf '%s' "$out" | jq -c keys_unsorted)" '["name","rank","version","path","describe","branch","dirty"]'
+    assert_equal "$(printf '%s' "$out" | jq -c keys_unsorted)" '["name","loaded","rank","version","path","describe","branch","dirty"]'
 }
 
 function test_bu_get_module_git_dirty { #@test
@@ -709,6 +709,34 @@ function test_bu_get_module_no_status { #@test
     assert_equal "$(printf '%s' "$out" | jq -r .dirty)" "null"
 }
 
+function test_bu_get_module_missing { #@test
+    # Both loaded parents missed extras; found was missed by alpha, then loaded
+    # by beta; other is from a project that is not loaded here.
+    mkdir -p "$BATS_TEST_TMPDIR/dir"
+    git -C "$BATS_TEST_TMPDIR/dir" init -q
+    local -x BU_MODULE_LIST="alpha:1.0.0:/a;beta:1.0.0:/b;found:1.0.0:/f;"
+    local -x BU_MODULE_MISSING="alpha>extras:$BATS_TEST_TMPDIR/dir;beta>extras:/elsewhere;alpha>found:/f;elsewhere>other:/o;"
+    local out
+    out=$(bu get-module | jq -c '[.name,.loaded]' | tr -d '\n')
+    assert_equal "$out" '["alpha",true]["beta",true]["found",true]["extras",false]'
+    # The searched directory is a git repo, and is not probed
+    out=$(bu get-module | bu query-object where loaded -eq false)
+    assert_equal "$out" '{"name":"extras","loaded":false,"rank":null,"version":"","path":"'"$BATS_TEST_TMPDIR"'/dir","describe":"","branch":"","dirty":null}'
+
+    # Names, --exclude and completion
+    out=$(bu get-module extras | jq -r .name)
+    assert_equal "$out" extras
+    out=$(bu get-module --exclude 'ext*' | jq -r .name | tr '\n' ' ')
+    assert_equal "$out" 'alpha beta found '
+    run bu get-module other
+    assert_failure
+    assert_output --partial "No module named 'other'"
+    bu_autocomplete_get_autocompletions bu get-module ext
+    assert_equal "${COMPREPLY[*]}" extras
+    bu_autocomplete_get_autocompletions bu get-module --exclude ext
+    assert_equal "${COMPREPLY[*]}" extras
+}
+
 function test_bu_get_command_metadata { #@test
     local out def
     out=$(bu get-command | jq -c 'select(.name == "get-module")')
@@ -716,7 +744,7 @@ function test_bu_get_command_metadata { #@test
     def=$(printf '%s' "$out" | jq -r .definition)
     [[ -f "$def" ]]
     [[ "$def" == */bu-get-module.sh ]]
-    assert_equal "$(printf '%s' "$out" | jq -c 'del(.definition, .shadows, .shadowed_by, .columns)')" '{"name":"get-module","verb":"get","noun":"module","namespace":"bu","type":"source","synopsis":"List loaded BashTab modules","fields":"name rank version path describe branch dirty","stage":"producer","input":"none","output":"jsonl","requires_all":"","requires_any":"","module":"bu"}'
+    assert_equal "$(printf '%s' "$out" | jq -c 'del(.definition, .shadows, .shadowed_by, .columns)')" '{"name":"get-module","verb":"get","noun":"module","namespace":"bu","type":"source","synopsis":"List loaded BashTab modules and requested ones that were not found","fields":"name loaded rank version path describe branch dirty","stage":"producer","input":"none","output":"jsonl","requires_all":"","requires_any":"","module":"bu"}'
 }
 
 function test_bu_get_command_multi_word_verb { #@test
@@ -901,7 +929,7 @@ function test_pipeline_fields_ts_pipe_before { #@test
     # The tree-sitter binding exposes the producer text as pipe_before
     local pipe_before="bu get-module | "
     __bu_out_complete_pipeline_fields ""
-    assert_equal "${BU_RET[*]}" "name rank version path describe branch dirty"
+    assert_equal "${BU_RET[*]}" "name loaded rank version path describe branch dirty"
 }
 
 function test_pipeline_fields_comp_words_fallback { #@test
@@ -1160,7 +1188,7 @@ function test_e2e_where_dot_fields { #@test
 function test_e2e_sort_pipeline_fields { #@test
     local pipe_before="bu get-module | "
     bu_autocomplete_get_autocompletions bu sort ""
-    assert_equal "${COMPREPLY[*]}" "name rank version path describe branch dirty --help -h"
+    assert_equal "${COMPREPLY[*]}" "name loaded rank version path describe branch dirty --help -h"
 }
 
 function test_e2e_format_table_columns_pipeline_fields { #@test
@@ -1526,7 +1554,7 @@ function test_bu_query_object_invalid_first { #@test
 function test_bu_query_object_no_clauses_passthrough { #@test
     local out
     out=$(BU_MODULE_LIST="a:1.0.0:/x" bu get-module | bu query-object)
-    assert_equal "$out" '{"name":"a","rank":null,"version":"1.0.0","path":"/x","describe":"","branch":"","dirty":null}'
+    assert_equal "$out" '{"name":"a","loaded":true,"rank":null,"version":"1.0.0","path":"/x","describe":"","branch":"","dirty":null}'
 }
 
 function test_bu_query_object_metadata { #@test

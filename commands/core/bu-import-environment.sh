@@ -210,6 +210,7 @@ then
     bu_log_info "Resetting BU_MODULE_LIST"
     BU_MODULE_LIST=
     BU_MODULE_DEPS=
+    BU_MODULE_MISSING=
 fi
 
 if "$is_init"

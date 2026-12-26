@@ -2,12 +2,13 @@
 # Pipeline: producer
 # Dispatch: source
 # Tab-Execute: true
-# Synopsis: List loaded BashTab modules
+# Synopsis: List loaded BashTab modules and requested ones that were not found
 # Help-Topic: modules
 # Column: name string Module name
+# Column: loaded bool Whether the module is loaded (false: requested but not found)
 # Column: rank int Command shadowing priority in module order
 # Column: version string Declared module version
-# Column: path string Module directory
+# Column: path string Registered preinit path, or where a missing module was looked for
 # Column: describe string Git revision description
 # Column: branch string Current Git branch
 # Column: dirty bool Whether the module has uncommitted changes
@@ -31,6 +32,10 @@ local error_msg=
 local options_finished=false
 local autocompletion=()
 local shift_by=
+# Modules asked for with bu_module_require but not found: "name:path"
+__bu_module_missing_entries
+local -a missing_entries=("${BU_RET[@]}")
+local -a known_names=("${!BU_MODULE_REGISTRY[@]}" "${missing_entries[@]%%:*}")
 while (($#))
 do
     bu_parse_multiselect $# "$1"
@@ -43,7 +48,7 @@ do
         ;;
     --columns)# COLUMNS
         # Fields to display, in order (comma-separated)
-        bu_parse_positional $# --enum name rank version path describe branch dirty enum-- --hint "Comma-separated fields"
+        bu_parse_positional $# --enum name loaded rank version path describe branch dirty enum-- --hint "Comma-separated fields"
         columns=${!shift_by}
         ;;
     --no-status)# _FLAG
@@ -52,7 +57,7 @@ do
         ;;
     --exclude)# PATTERN
         # Leave out modules matching this name or pattern (repeatable)
-        bu_parse_positional $# --glob --enum "${!BU_MODULE_REGISTRY[@]}" enum-- --hint "Module name or pattern"
+        bu_parse_positional $# --glob --enum "${known_names[@]}" enum-- --hint "Module name or pattern"
         excludes+=("${!shift_by}")
         ;;
     -h|--help)# _FLAG
@@ -64,7 +69,7 @@ do
         # Matched before the git probes run, so only matches pay for them.
         if bu_env_is_in_autocomplete && [[ "$1" != -* ]]
         then
-            autocompletion=(--glob --enum "${!BU_MODULE_REGISTRY[@]}" enum-- --hint "Module name or pattern")
+            autocompletion=(--glob --enum "${known_names[@]}" enum-- --hint "Module name or pattern")
         fi
         if [[ "$1" == -* ]]
         then
@@ -101,17 +106,22 @@ Each entry has the form \"name:version:preinit_path;\".
 Module scripts set this when sourced;
 top-level projects set it in their activate script.
 
+Modules that an activate or module script asked for with bu_module_require
+but that were not found are listed after them, with loaded=false and path
+set to the directory or file that was looked for (BU_MODULE_MISSING).
+
 The version field is declarative: a hardcoded string the module script
 registers and nobody bumps. describe, branch, and dirty are live git
 identity, probed from the directory containing each module's registered
 preinit path — a module outside a git repo (or --no-status) reports empty
-describe/branch and dirty=null.
+describe/branch and dirty=null. Missing modules are never probed.
 
 Output is structured: piped output defaults to JSONL, terminal output
 defaults to a table. Use --format to override.
 " \
         --example "List modules" "" \
         --example "One module" "myapp" \
+        --example "Requested modules that were not found" "| bu query-object where loaded -eq false" \
         --example "List modules as a JSON array" "--format json" \
         --example "List modules as a list" "--format list" \
         --example "Modules with uncommitted changes" "| bu query-object where dirty -eq true" \
@@ -141,8 +151,16 @@ do
     bu_glob_excludes "${entry%%:*}" "${excludes[@]}" && continue
     selected+=("$entry")
 done
+local -a selected_missing=()
+for entry in "${missing_entries[@]}"
+do
+    bu_glob_match "${entry%%:*}" "${names[@]}" || continue
+    seen[${entry%%:*}]=1
+    bu_glob_excludes "${entry%%:*}" "${excludes[@]}" && continue
+    selected_missing+=("$entry")
+done
 
-if ((${#entries[@]} == 0))
+if ((${#entries[@]} == 0 && ${#missing_entries[@]} == 0))
 then
     # Hints go to stderr so they never pollute the structured stream
     bu_log_info "No modules registered."
@@ -200,8 +218,14 @@ else
                 fi
             fi
 
-            bu_out_record name="$name" rank:="$rank" version="$version" path="$path" \
+            bu_out_record name="$name" loaded:=true rank:="$rank" version="$version" path="$path" \
                 describe="$describe" branch="$branch" dirty:="$dirty"
+        done
+        # No git probe: path is where the module is not
+        for entry in "${selected_missing[@]}"
+        do
+            bu_out_record name="${entry%%:*}" loaded:=false rank:=null version= path="${entry#*:}" \
+                describe= branch= dirty:=null
         done
     } | bu_out --format "$format" ${columns:+--columns "$columns"}
 fi

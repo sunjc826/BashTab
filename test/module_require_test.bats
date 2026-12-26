@@ -287,3 +287,34 @@ function test_module_require_records_dependencies { #@test
     assert_output "app:0.1.0:/fake/app.sh;b:0.1.0:/fake/b.sh;d:0.1.0:/fake/d.sh;c:0.1.0:/fake/c.sh;|app>b;b>d;app>c;c>d;|x"
 }
 
+function test_module_require_records_missing { #@test
+    local root="$BATS_TEST_TMPDIR/mods"
+    mkdir -p "$root/empty" "$root/two"
+    __make_module_script "$root/two" a_bu_module.sh two
+    __make_module_script "$root/two" b_bu_module.sh two
+
+    run --separate-stderr bash -euo pipefail -c '
+        source "$1"
+        root=$2
+        export BU_MODULE_LIST="app:0.1.0:/fake/app.sh;"
+        require_all() {
+            bu_module_require nodir --dir "$root/nodir"
+            bu_module_require empty --dir "$root/empty"
+            bu_module_require nofile --dir "$root" --module-file "$root/no.sh" --required || echo "rc=$?"
+            # Found, but ambiguous: not missing
+            bu_module_require two --dir "$root/two"
+        }
+        [[ ! -v BU_MODULE_MISSING ]]
+        require_all
+        printf "%s|%s\n" "$BU_MODULE_MISSING" "${BU_MODULE_MISSING@a}"
+        mkdir "$root/nodir"
+        echo "BU_MODULE_LIST+=\"nodir:0.1.0:/fake/nodir.sh;\"" > "$root/nodir/nodir_bu_module.sh"
+        require_all
+        printf "%s\n" "$BU_MODULE_MISSING"' \
+        _ "$MODULE_REQUIRE" "$root"
+    assert_success
+    assert_output "rc=1
+app>nodir:$root/nodir;app>empty:$root/empty;app>nofile:$root/no.sh;|x
+rc=1
+app>empty:$root/empty;app>nofile:$root/no.sh;"
+}

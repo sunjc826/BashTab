@@ -95,6 +95,12 @@ actually registered the requested name. It also records the requirement in
 being sourced, else the top-level module, the first `BU_MODULE_LIST` entry),
 even when the dependency is already registered.
 
+A module whose script is not found, `--required` or not, is recorded in
+`BU_MODULE_MISSING` (`parent>dep:path;...`; `path` is the `--module-file`
+value, else the `--dir` value). A later call for the same module by the same
+requirer replaces or removes its entry. Ambiguous globs, scripts that fail to
+source and name mismatches are not recorded: those modules were found.
+
 Modules' config files (`NAME_bu_config.static.sh`, `NAME_bu_config.sh`) and
 preinit callbacks then run in **dependency order**: a depth-first topological
 sort over `BU_MODULE_DEPS`, so a module comes after everything it requires and
@@ -112,8 +118,20 @@ This populates:
 | `BU_MODULE_REGISTRY` | `Map[String, String]` | `name → "version:preinit_path"`. Available in current shell. |
 | `BU_MODULE_LIST` | `String` (exported) | `"name:version:path;..."`. Deduped after parsing. Survives subshells for `bu get-module`. |
 | `BU_MODULE_DEPS` | `String` (exported) | `"parent>dep;..."`, recorded by `bu_module_require`; orders module config files and preinits. |
+| `BU_MODULE_MISSING` | `String` (exported) | `"parent>dep:path;..."`, modules `bu_module_require` did not find; listed by `bu get-module`. |
 
-`bu get-module` reads `BU_MODULE_LIST` to display loaded modules with name, version, and path.
+`bu get-module` reads `BU_MODULE_LIST` to display loaded modules with name,
+version, path and git state, then `BU_MODULE_MISSING` for the ones that were
+asked for but not found (`loaded` is `false`, `path` is where they were looked
+for):
+
+```sh
+bu get-module | bu query-object where loaded -eq false
+```
+
+Child shells inherit `BU_MODULE_MISSING`, so entries whose requirer is not in
+`BU_MODULE_LIST` (another project recorded them) are left out, and so are
+modules that another requirer loaded.
 
 ### Settings precedence and provenance
 

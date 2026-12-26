@@ -52,3 +52,5 @@ bu_config_register BU_MODULE_LIST --env-only \
     --hint "Registered modules, name:version:preinit_path;..."
 bu_config_register BU_MODULE_DEPS --env-only \
     --hint "Module requirements recorded by bu_module_require, parent>dep;..."
+bu_config_register BU_MODULE_MISSING --env-only \
+    --hint "Modules bu_module_require did not find, parent>dep:path;..."

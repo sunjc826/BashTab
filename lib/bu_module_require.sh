@@ -70,6 +70,45 @@ __bu_module_require_add_dep()
     return 0
 }
 
+# Forget that module PARENT asked for module DEP and did not find it, then,
+# given a PATH, record it again. The record is BU_MODULE_MISSING, an exported
+# "parent>dep:path;..." list, which `bu get-module` reads to list the modules
+# that were asked for but are not loaded. Entries it cannot parse (the rest of
+# a path that holds a ';') are dropped.
+#
+# @arg $1 {string} parent Requiring module (may be empty)
+# @arg $2 {string} dep Required module
+# @arg $3 {string} [path] Where DEP was looked for (omitted: only forget)
+# bash-ide parse-func-sig
+__bu_module_require_set_missing()
+{
+    local -r parent=$1
+    local -r dep=$2
+    local -r path=${3:-}
+    local rest=${BU_MODULE_MISSING:-}
+    local kept=
+    local entry=
+    # Nothing recorded and nothing to record: leave the variable alone
+    [[ -n "$rest$path" ]] || return 0
+    while [[ -n "$rest" ]]; do
+        entry=${rest%%;*}
+        case "$rest" in
+        *";"*) rest=${rest#*;} ;;
+        *) rest= ;;
+        esac
+        case "$entry" in
+        "$parent>$dep:"*) ;;
+        *">"*":"*) kept+="$entry;" ;;
+        esac
+    done
+    if [[ -n "$path" ]]; then
+        kept+="$parent>$dep:$path;"
+    fi
+    BU_MODULE_MISSING=$kept
+    export BU_MODULE_MISSING
+    return 0
+}
+
 # Register a library module by sourcing its *_bu_module.sh script (which
 # appends a `name:version:preinit_path;` entry to BU_MODULE_LIST).
 #
@@ -85,7 +124,8 @@ __bu_module_require_add_dep()
 #      an error telling the user to disambiguate with --module-file.
 #   4. Presence policy: missing + --required → ERR and return 1 (an errexit
 #      activate aborts loudly); missing + optional → one INFO line and return
-#      0.  Never a silent skip.
+#      0.  Never a silent skip.  Either way it is recorded in
+#      BU_MODULE_MISSING, until a later call for it by the same requirer.
 #   5. Register: `builtin source` the script (bypassing any source() override),
 #      then verify NAME actually appeared in BU_MODULE_LIST — a mismatch is a
 #      WARN, failing only under --required.
@@ -203,6 +243,8 @@ bu_module_require()
         parent=${parent%%:*}
     fi
     __bu_module_require_add_dep "$parent" "$name"
+    # Step 4 records it again if it is still missing
+    __bu_module_require_set_missing "$parent" "$name"
 
     # ── 1. Idempotency (anchored: start-of-list or after ';') ─────
     if __bu_module_require_registered "$name"; then
@@ -268,6 +310,7 @@ bu_module_require()
     fi
 
     if [[ -z "$resolved_file" || ! -r "$resolved_file" ]]; then
+        __bu_module_require_set_missing "$parent" "$name" "${module_file:-$dir}"
         if "$required"; then
             __bu_module_require_log ERR "bu_module_require '$name': required module script not found ($where)"
             return 1
