@@ -147,12 +147,15 @@ function test_bind_x_raw_binding_loses_echo_mechanism_lock { #@test
     assert_equal "$flags" "-echo -icanon "
 }
 
+# `bind -X` separates key and command with ": ", bash 5.3+ with " ": the greps
+# below take both.
 function test_bind_x_bindings_follow_version_gate { #@test
+    command -v fzf >/dev/null || skip "fzf not available"
     # bash < 5.2: Tab and every BU_KEY_BINDINGS entry go through the
     # dispatcher. bash 5.2+: the original direct bindings, untouched.
     local sock=bx$$c out=$BATS_TEST_TMPDIR/bindX.txt guard=$BATS_TEST_TMPDIR/guard.txt
     __bx_tmux_setup "$sock" bxlist
-    tmux -L "$sock" send-keys -t bxlist "bu_autocomplete_enable_tab >/dev/null 2>&1; echo \"\$BU_BIND_X_NEEDS_TTY_GUARD\" > \"$guard\"; bind -X > \"$out\"" Enter
+    tmux -L "$sock" send-keys -t bxlist "bu_autocomplete_enable_tab fzf >/dev/null 2>&1; echo \"\$BU_BIND_X_NEEDS_TTY_GUARD\" > \"$guard\"; bind -X > \"$out\"" Enter
     __bx_wait_file "$out" || { tmux -L "$sock" kill-server; fail "no bind -X output"; }
     __bx_wait_file "$guard" || { tmux -L "$sock" kill-server; fail "no guard output"; }
     tmux -L "$sock" kill-server
@@ -163,13 +166,13 @@ function test_bind_x_bindings_follow_version_gate { #@test
     fi
     assert_equal "$(< "$guard")" "$expected"
     if [[ "$expected" == true ]]; then
-        grep -q '"\\C-i": "__bu_bind_x_run __bu_bind_fzf_tab_autocomplete"' "$out"
+        grep -q '"\\C-i":* "__bu_bind_x_run __bu_bind_fzf_tab_autocomplete"' "$out"
         grep -q '__bu_bind_x_run __bu_bind_edit' "$out"
         while IFS= read -r line; do
             [[ "$line" == *__bu_bind_x_run* ]] || fail "binding not dispatched: $line"
         done < "$out"
     else
-        grep -q '"\\C-i": "__bu_bind_fzf_tab_autocomplete"' "$out"
+        grep -q '"\\C-i":* "__bu_bind_fzf_tab_autocomplete"' "$out"
         grep -q '__bu_bind_edit' "$out"
         if grep -q __bu_bind_x_run "$out"; then
             fail "bash $BASH_VERSION should bind directly: $(< "$out")"
@@ -178,17 +181,18 @@ function test_bind_x_bindings_follow_version_gate { #@test
 }
 
 function test_bind_x_forced_guard_dispatches_and_quotes_bindings { #@test
+    command -v fzf >/dev/null || skip "fzf not available"
     # Force the bash < 5.2 wiring on any bash: a multi-word binding value must
     # survive `bind -x` reparsing as one word and still run when pressed.
     local sock=bx$$e out=$BATS_TEST_TMPDIR/bindX.txt ran=$BATS_TEST_TMPDIR/ran.txt
     __bx_tmux_setup "$sock" bxforce
-    tmux -L "$sock" send-keys -t bxforce "BU_BIND_X_NEEDS_TTY_GUARD=true; BU_KEY_BINDINGS['\\C-t']='printf \"%s\\n\" bx-one \"bx two\" > \"$ran\"'; __bu_init_keybindings >/dev/null 2>&1; bu_autocomplete_enable_tab >/dev/null 2>&1; bind -X > \"$out\"" Enter
+    tmux -L "$sock" send-keys -t bxforce "BU_BIND_X_NEEDS_TTY_GUARD=true; BU_KEY_BINDINGS['\\C-t']='printf \"%s\\n\" bx-one \"bx two\" > \"$ran\"'; __bu_init_keybindings >/dev/null 2>&1; bu_autocomplete_enable_tab fzf >/dev/null 2>&1; bind -X > \"$out\"" Enter
     __bx_wait_file "$out" || { tmux -L "$sock" kill-server; fail "no bind -X output"; }
     tmux -L "$sock" send-keys -t bxforce C-t
     __bx_wait_file "$ran" || { tmux -L "$sock" kill-server; fail "multi-word binding did not run"; }
     tmux -L "$sock" kill-server
     local line
-    grep -q '"\\C-i": "__bu_bind_x_run __bu_bind_fzf_tab_autocomplete"' "$out"
+    grep -q '"\\C-i":* "__bu_bind_x_run __bu_bind_fzf_tab_autocomplete"' "$out"
     while IFS= read -r line; do
         [[ "$line" == *__bu_bind_x_run* ]] || fail "binding not dispatched: $line"
     done < "$out"
@@ -199,7 +203,7 @@ function test_bind_x_tab_completion_then_interrupt_keeps_echo { #@test
     command -v fzf >/dev/null || skip "fzf not available"
     local sock=bx$$d out=$BATS_TEST_TMPDIR/stty.txt pane
     __bx_tmux_setup "$sock" bxtab
-    tmux -L "$sock" send-keys -t bxtab "bu_autocomplete_enable_tab >/dev/null 2>&1" Enter
+    tmux -L "$sock" send-keys -t bxtab "bu_autocomplete_enable_tab fzf >/dev/null 2>&1" Enter
     sleep 0.5
     tmux -L "$sock" send-keys -t bxtab "bu get-ver" Tab
     __bx_wait_pane "$sock" bxtab 'get-version' 20
