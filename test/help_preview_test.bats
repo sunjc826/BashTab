@@ -68,6 +68,38 @@ function test_ls_all_not_color { #@test
     [[ "$desc" == *"ignore"* || "$desc" == *"dot"* || "$desc" == *"entries"* ]]
 }
 
+# ── gnu parser: description beside the option, or on the lines below it ──
+function test_gnu_parser_description_layouts { #@test
+    _fake_beside() {
+        printf '%s\n' 'Usage: x [OPTION]...' \
+            '  -a, --all                  do not ignore dot entries' \
+            '      --size=SIZE            scale by SIZE;' \
+            '                             see below' \
+            '  -l                         long format'
+    }
+    # coreutils 9.x and clap (uutils)
+    _fake_below() {
+        printf '%s\n' 'Usage: x [OPTION]...' \
+            '  -a, --all' '         do not ignore dot entries' \
+            '      --size=SIZE' '         scale by SIZE;' '         see below' \
+            '      --color[=WHEN]' '         color the output' \
+            '  -o, --output <FILE>' '          write to FILE' \
+            '  -l' '         long format'
+    }
+    local cmd
+    for cmd in _fake_beside _fake_below; do
+        __BU_HELP_PARSE_CACHE_MAP=()
+        __bu_help_parse_gnu "$cmd"
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[-a]}" 'do not ignore dot entries'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--all]}" 'do not ignore dot entries'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--size]}" 'scale by SIZE; see below'
+        assert_equal "${__BU_HELP_PARSE_CACHE_MAP[-l]}" 'long format'
+    done
+    assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--color]}" 'color the output'
+    assert_equal "${__BU_HELP_PARSE_CACHE_MAP[-o]}" 'write to FILE'
+    assert_equal "${__BU_HELP_PARSE_CACHE_MAP[--output]}" 'write to FILE'
+}
+
 # ── ls: --color has color description ──
 function test_ls_color { #@test
     _run_pipeline -- ls

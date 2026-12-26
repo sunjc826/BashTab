@@ -21,6 +21,10 @@ declare -A -g __BU_HELP_PARSE_STRATEGY=()
 declare -g __BU_HELP_PARSE_CACHE_DIR="${BU_CACHE_DIR}/help-parse"
 bu_mkdir "$__BU_HELP_PARSE_CACHE_DIR"
 
+# Part of every cache hash. Increase it when a strategy's results change for
+# the same input, so that caches written by the older parser are not reused.
+declare -g __BU_HELP_PARSE_VERSION=2
+
 # Global associative array populated by strategy functions.  Declared here
 # so that all strategies (which may be called before __bu_help_parse_get
 # runs its declare) write to an associative array, not an indexed one.
@@ -67,7 +71,8 @@ __bu_help_parse_cache_key()
 }
 
 # ═══════════════════════════════════════════════════════════════════════
-# Strategy: gnu — parse "  -o, --option  DESC" lines from --help
+# Strategy: gnu — parse "  -o, --option  DESC" lines from --help, or the
+# option alone on its line with DESC indented below it (coreutils 9.x, clap)
 # ═══════════════════════════════════════════════════════════════════════
 
 # bash-ide parse-func-sig
@@ -86,6 +91,9 @@ __bu_help_parse_gnu()
     local current_desc=
     local in_options_section=false
     local saw_options_header=false
+    # An option alone on its line: -o | --option | -o, --option, then
+    # =VAL, [=VAL] or <VAL>. The indent limit keeps out wrapped descriptions.
+    local -r option_only_regex='^[[:space:]]{1,8}(-[a-zA-Z0-9?]|(-[a-zA-Z0-9?],?[[:space:]]+)?(--[a-zA-Z0-9][-a-zA-Z0-9]*))(\[?=[^[:space:]]*|[[:space:]]<[^>]+>)?[[:space:]]*$'
 
     while IFS= read -r line
     do
@@ -131,6 +139,16 @@ __bu_help_parse_gnu()
             # Simple: --option  DESC or -o  DESC
             opt_tokens+=("${BASH_REMATCH[1]}")
             desc_rest=${BASH_REMATCH[2]}
+        elif [[ "$line" =~ $option_only_regex ]]
+        then
+            # DESC follows on the next lines, as a continuation
+            if [[ -n "${BASH_REMATCH[3]}" ]]
+            then
+                [[ -n "${BASH_REMATCH[2]}" ]] && opt_tokens+=("${BASH_REMATCH[2]:0:2}")
+                opt_tokens+=("${BASH_REMATCH[3]}")
+            else
+                opt_tokens+=("${BASH_REMATCH[1]}")
+            fi
         fi
 
         if ((${#opt_tokens[@]}))
@@ -425,7 +443,7 @@ __bu_help_parse_hash()
         # Hash the spec file path + mtime so updates invalidate cache
         local _mtime
         _mtime=$(stat -c %Y "$spec_path" 2>/dev/null || stat -f %m "$spec_path" 2>/dev/null)
-        _out=$(printf '%s\n%s' "$spec_path" "${_mtime:-0}" | sha256sum 2>/dev/null | cut -d' ' -f1)
+        _out=$(printf '%s\n' "$__BU_HELP_PARSE_VERSION" "$spec_path" "${_mtime:-0}" | sha256sum 2>/dev/null | cut -d' ' -f1)
         ;;
     gnu|usage)
         help_text=$("$cmd" --help 2>/dev/null) || return 1
@@ -439,7 +457,7 @@ __bu_help_parse_hash()
     if [[ "$strategy" != fig ]]
     then
         [[ -z "$help_text" ]] && return 1
-        _out=$(printf '%s\n%s' "$strategy" "$help_text" | sha256sum 2>/dev/null | cut -d' ' -f1)
+        _out=$(printf '%s\n' "$__BU_HELP_PARSE_VERSION" "$strategy" "$help_text" | sha256sum 2>/dev/null | cut -d' ' -f1)
     fi
 
     [[ -n "$_out" ]]
