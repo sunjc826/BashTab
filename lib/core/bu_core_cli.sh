@@ -648,10 +648,16 @@ bu_autohelp()
 # resets them, and restores them after the source, returning the command's
 # status unchanged. Not `local -`: that would also undo the option changes a
 # command like `bu set-shell-option` is asked to make in the caller's shell.
+#
+# The `__bu_cli_reload` pair around the source runs the shell reloads that
+# commands ask for with bu_request_reload.
 eval "$BU_CLI_COMMAND_NAME"'() {
     local -A __bu_cli_caller_opts=()
+    local -A __bu_cli_reload=()
     __bu_cli_shell_opts_enter
+    __bu_cli_reload_enter
     command source bu_impl.sh "$@"
+    __bu_cli_reload_leave "$?"
     __bu_cli_shell_opts_leave "$?"
 }'
 
@@ -661,11 +667,167 @@ then
     # bash-ide parse-func-sig
     bu() {
         local -A __bu_cli_caller_opts=()
+        local -A __bu_cli_reload=()
         __bu_cli_shell_opts_enter
+        __bu_cli_reload_enter
         command source bu_impl.sh "$@"
+        __bu_cli_reload_leave "$?"
         __bu_cli_shell_opts_leave "$?"
     }
 fi
+
+# MARK: Shell reload requests
+#
+# A command asks for the calling shell to be activated again with
+# bu_request_reload, which appends to the file named by the exported
+# BU_RELOAD_REQUEST_FILE, so it works from a sourced command and from a
+# subprocess. The outermost `bu` call of each shell owns that file: it hands
+# the requests to the shell above it, if a `bu` call is waiting there, and
+# calls BU_RELOAD_CALLBACK, the embedder's reload function, once the command
+# has returned. See "Reloading the shell after a command" in
+# docs/technical_reference.md.
+
+# *Description*:
+# Ask for the calling shell to be reloaded once the current `bu` command has
+# returned. Does nothing when no `bu` call is waiting.
+#
+# *Params*:
+# - `...` (optional): the reason, shown to the user (default `reload requested`)
+#
+# *Returns*:
+# - Exit code 0, always
+bu_request_reload()
+{
+    local IFS=' '
+    local reason=${*:-reload requested}
+    local -r file=${BU_RELOAD_REQUEST_FILE:-}
+    local dir=
+    [[ -n "$file" ]] || return 0
+    [[ "$file" == */* ]] && dir=${file%/*}
+    if [[ -n "$dir" && ! -d "$dir" ]]
+    then
+        mkdir -p "$dir" 2>/dev/null || return 0
+    fi
+    # One line per request
+    { printf '%s\n' "${reason//$'\n'/ }" >>"$file"; } 2>/dev/null || true
+    return 0
+}
+
+# *Description*:
+# Start collecting reload requests, before a CLI wrapper runs its command.
+# The wrapper must have declared `local -A __bu_cli_reload=()`. Inside another
+# `bu` call of the same shell this does nothing, and the outer call collects.
+#
+# *Returns*:
+# - Exit code 0, always
+#
+# *Notes*:
+# - An interrupted command (Ctrl-C) never reaches __bu_cli_reload_leave, so
+#   __BU_CLI_RELOAD_SHELL alone cannot tell a nested call: the call depth must
+#   also be greater than that of the call that set it.
+__bu_cli_reload_enter()
+{
+    if [[ "${__BU_CLI_RELOAD_SHELL:-}" == "$BASHPID" ]] && ((${#FUNCNAME[@]} > ${__BU_CLI_RELOAD_DEPTH:-0}))
+    then
+        return 0
+    fi
+    local -r file=${BU_TMP_DIR:-${TMPDIR:-/tmp}}/bu-reload.$BASHPID
+    __bu_cli_reload[is_collecting]=true
+    __bu_cli_reload[file]=$file
+    __bu_cli_reload[parent_file]=${BU_RELOAD_REQUEST_FILE:-}
+    __bu_cli_reload[parent_shell]=${__BU_CLI_RELOAD_SHELL:-}
+    __bu_cli_reload[parent_depth]=${__BU_CLI_RELOAD_DEPTH:-}
+    if [[ "${__bu_cli_reload[parent_file]}" == "$file" ]]
+    then
+        # Left behind by an interrupted call in this shell
+        __bu_cli_reload[parent_file]=
+        __bu_cli_reload[parent_shell]=
+        __bu_cli_reload[parent_depth]=
+    fi
+    # Not exported: a child shell collects its own requests
+    __BU_CLI_RELOAD_SHELL=$BASHPID
+    __BU_CLI_RELOAD_DEPTH=${#FUNCNAME[@]}
+    export BU_RELOAD_REQUEST_FILE=$file
+    # From an interrupted call, or an earlier process with this pid
+    if [[ -e "$file" ]]
+    then
+        command rm -f -- "$file"
+    fi
+    return 0
+}
+
+# *Description*:
+# Act on the reload requests made since __bu_cli_reload_enter, after a CLI
+# wrapper's command has returned.
+#
+# *Params*:
+# - `$1`: exit status of the command
+#
+# *Returns*:
+# - `$1`, unchanged
+#
+# *Notes*:
+# - The callback sources activation scripts under this frame, and these may
+#   assign any global: hence the prefixed local names, which are not readonly.
+__bu_cli_reload_leave()
+{
+    if [[ "${__bu_cli_reload[is_collecting]:-}" != true ]]
+    then
+        return "$1"
+    fi
+    local __bu_cli_reload_rc=$1
+    local __bu_cli_reload_file=${__bu_cli_reload[file]}
+    local __bu_cli_reload_parent=${__bu_cli_reload[parent_file]:-}
+    local __bu_cli_reload_pid=${__bu_cli_reload_parent##*.}
+    local __bu_cli_reload_handled=false
+    local -a __bu_cli_reload_reasons=()
+
+    if [[ -e "$__bu_cli_reload_file" ]]
+    then
+        mapfile -t __bu_cli_reload_reasons <"$__bu_cli_reload_file"
+        command rm -f -- "$__bu_cli_reload_file"
+    fi
+
+    if ((${#__bu_cli_reload_reasons[@]}))
+    then
+        # The shell above is stale too. It may be gone: an editor or terminal
+        # multiplexer started from a command outlives it and keeps the
+        # exported variable.
+        if [[ "$__bu_cli_reload_pid" =~ ^[0-9]+$ ]] && kill -0 "$__bu_cli_reload_pid" 2>/dev/null &&
+            { printf '%s\n' "${__bu_cli_reload_reasons[@]}" >>"$__bu_cli_reload_parent"; } 2>/dev/null
+        then
+            __bu_cli_reload_handled=true
+        fi
+
+        # A subshell cannot reload the shell it was forked from
+        if [[ "$BASHPID" == "$$" && -n "${BU_RELOAD_CALLBACK:-}" ]] && declare -F -- "$BU_RELOAD_CALLBACK" >/dev/null
+        then
+            __bu_cli_reload_handled=true
+            "$BU_RELOAD_CALLBACK" "${__bu_cli_reload_reasons[@]}" >&2 || true
+            # Requests made by the reload itself are already satisfied
+            if [[ -e "$__bu_cli_reload_file" ]]
+            then
+                command rm -f -- "$__bu_cli_reload_file"
+            fi
+        fi
+
+        if ! "$__bu_cli_reload_handled"
+        then
+            printf -v __bu_cli_reload_pid '%s; ' "${__bu_cli_reload_reasons[@]}"
+            bu_log_err "This shell needs a reload to pick up changes (${__bu_cli_reload_pid%; }): activate it again or open a new one"
+        fi
+    fi
+
+    if [[ -n "$__bu_cli_reload_parent" ]]
+    then
+        export BU_RELOAD_REQUEST_FILE=$__bu_cli_reload_parent
+    else
+        unset -v BU_RELOAD_REQUEST_FILE
+    fi
+    __BU_CLI_RELOAD_SHELL=${__bu_cli_reload[parent_shell]:-}
+    __BU_CLI_RELOAD_DEPTH=${__bu_cli_reload[parent_depth]:-}
+    return "$__bu_cli_reload_rc"
+}
 
 # The `set -o` options the CLI wrapper resets for the duration of a command.
 declare -g -a BU_CLI_RESET_SHELL_OPTIONS=(errexit nounset pipefail)

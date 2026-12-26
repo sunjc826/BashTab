@@ -403,6 +403,20 @@ __bu_set_config_warn_outside_assignments()
     fi
 }
 
+# Ask for a shell reload after a change applied in this shell, when the setting
+# is registered with --reload and its phase reads the file written. Asks the
+# phase rather than comparing with $phase_file, which --file changes.
+# bash-ide parse-func-sig
+__bu_set_config_request_reload()
+{
+    [[ "${BU_CONFIG_PROPERTIES[$var,reload]:-}" == true ]] || return 0
+    local abs_file=$file
+    [[ "$abs_file" == /* ]] || abs_file=$PWD/${abs_file#./}
+    __bu_config_phase_file_origin "$phase" "$abs_file"
+    [[ -n "$BU_RET" ]] || return 0
+    bu_request_reload "$var changed"
+}
+
 # ── Main file operation ──────────────────────────────────────
 
 local -A _mb_pairs=()
@@ -465,6 +479,7 @@ then
     fi
     __bu_config_mark_applied "$var" default
     printf 'Unset %s in %s (default applies)\n' "$var" "$file"
+    __bu_set_config_request_reload
     bu_scope_pop_function
     return 0
 fi
@@ -529,6 +544,7 @@ then
 fi
 
 printf 'Set %s=%s in %s\n' "$var" "$value" "$file"
+__bu_set_config_request_reload
 bu_scope_pop_function
 }
 

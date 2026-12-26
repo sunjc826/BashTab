@@ -140,6 +140,11 @@ still reacts to a failing command, and `bu x || handle` still works). A
 command that reports or changes the caller's options uses
 `bu_cli_get_caller_shell_option` / `bu_cli_set_caller_shell_option` (see
 `bu get-shell-option`, `bu set-shell-option`), never `set -o` directly.
+A command whose change only shows after the shell is activated again calls
+`bu_request_reload [REASON...]`, sourced or not: the `bu` function runs the
+embedder's `BU_RELOAD_CALLBACK` once the command has returned. A setting that
+needs this is registered with `bu_config_register NAME --reload` (see
+"Reloading the shell after a command" in `docs/technical_reference.md`).
 Minimum supported Bash: 4.4 (checked at the top of `bu_entrypoint.sh`).
 `local -` does not restore pipefail before Bash 5.0; save and restore it by hand.
 

@@ -94,6 +94,12 @@ ${BU_TPUT_BOLD}ENUM FILES AND VALIDATION${BU_TPUT_RESET}
     1 when any is invalid); modules call bu_config_require_valid in their
     preflight/plan verbs.
 
+${BU_TPUT_BOLD}SETTINGS THAT NEED A RELOAD${BU_TPUT_RESET}
+    A setting that other values are derived from at activation is registered
+    with bu_config_register NAME --reload. After bu set-config changes it, the
+    shell is reloaded by the function named in BU_RELOAD_CALLBACK, or a message
+    says that it needs a reload. bu get-config shows it in the reload column.
+
 ${BU_TPUT_BOLD}LAYERS${BU_TPUT_RESET}
     A "layer" is a named settings file resolved for the current context. The
     built-in layer is:

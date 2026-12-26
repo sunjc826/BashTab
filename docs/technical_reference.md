@@ -62,6 +62,7 @@ Variable list
 | `BU_USER_DEFINED_COMPLETION_COMMAND_TO_KEY_CONVERSIONS` | `Array[Function]` | User-defined command-to-key conversion functions. These functions can customize how commands are converted to completion keys. |
 | `BU_USER_DEFINED_AUTOCOMPLETE_HELPERS` | `Array[Function]` | User-defined autocomplete helper functions. These functions provide custom lazy autocompletion behavior. |
 | `BU_USER_DEFINED_CLI_COMMAND_NAME` | `Function` | A custom command line name for `bu`. |
+| `BU_RELOAD_CALLBACK` | `Function` | Reloads the shell when a command asks for it (see [Reloading the shell after a command](#reloading-the-shell-after-a-command)). |
 
 ### Module registry
 
@@ -333,6 +334,64 @@ writes. Check where a bad value matters:
 myapp_plan() {
     bu_config_require_valid --allow auto MYAPP_VENUE MYAPP_NODE || return 1
     ...
+}
+```
+
+### Reloading the shell after a command
+
+Some changes only show after the shell is activated again: a setting that
+other values are derived from, a setup step that rewrites what activation
+reads. A command that makes one asks for a reload, whether it is sourced or
+runs as a subprocess, and the `bu` function does it once the command has
+returned:
+
+```sh
+bu_request_reload "toolchain changed"    # the reason is optional
+```
+
+The project says how to reload, in its `activate` script:
+
+```sh
+myapp_reload() { source "$MYAPP_DIR/activate"; }
+BU_RELOAD_CALLBACK=myapp_reload
+```
+
+The callback runs in the calling shell with the reasons as arguments, one per
+request, and its stdout goes to stderr so that it does not end up in the
+command's output. It runs inside functions: a `declare` without `-g` in what
+it sources makes a local variable. Requests made while it runs are dropped.
+The command's exit status is returned unchanged.
+
+**Settings.** `bu_config_register NAME --reload` declares that changing the
+setting needs a reload; `bu get-config` shows it in the `reload` column.
+`bu set-config` then asks for one after a set or `--unset` that applies in the
+current shell, with the reason `NAME changed`. It does not for a static setting,
+another variant, `--dry-run`, or a `--file` that the setting's config phase
+does not read.
+
+**Nesting.** Only the outermost `bu` call of a shell acts, so a command that
+runs other `bu` commands reloads once. A `bu` call in a child process or
+subshell passes its requests on to the `bu` call that is waiting above it.
+
+**When the shell cannot be reloaded.** Without a callback, or when `bu` runs in
+a subshell with no `bu` call above it (`bu set-config ... | cat`), an error line
+says that the shell needs a reload, and why.
+
+**Request file.** Requests are lines in the file named by
+`BU_RELOAD_REQUEST_FILE`, which `bu` exports while a command runs:
+`$BU_TMP_DIR/bu-reload.PID`, removed when the command returns. The variable is
+unset in a command file run by path with no `bu` call above it, where
+`bu_request_reload` does nothing.
+
+A project with its own CLI function instead of `BU_USER_DEFINED_CLI_COMMAND_NAME`
+calls the same pair around its dispatch:
+
+```sh
+myapp() {
+    local -A __bu_cli_reload=()
+    __bu_cli_reload_enter
+    myapp_dispatch "$@"
+    __bu_cli_reload_leave "$?"
 }
 ```
 

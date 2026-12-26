@@ -12,6 +12,7 @@
 # Column: module string Module that registered the setting
 # Column: description string Setting description
 # Column: location string File and line that supplied the value
+# Column: reload string true if changing the setting reloads the shell, else empty
 function __bu_bu_get_config_main()
 {
 # --is-compatible: no external dependencies
@@ -59,7 +60,7 @@ do
         ;;
     --columns)# COLUMNS
         # Fields to display, in order (comma-separated)
-        bu_parse_positional $# --hint "Comma-separated fields: name value origin phase default allowed module description location"
+        bu_parse_positional $# --hint "Comma-separated fields: name value origin phase default allowed module description location reload"
         columns=${!shift_by}
         ;;
     --exclude)# PATTERN
@@ -175,7 +176,7 @@ done
             location=$file${assign_line[$file,$name]:+:${assign_line[$file,$name]}}
             ;;
         esac
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$name" \
             "${current:-(unset)}" \
             "$origin" \
@@ -184,9 +185,10 @@ done
             "${BU_CONFIG_PROPERTIES[$name,enum]:-${BU_CONFIG_PROPERTIES[$name,bool]:+true|false}}" \
             "${BU_CONFIG_PROPERTIES[$name,module]:-}" \
             "${BU_CONFIG_PROPERTIES[$name,hint]:-}" \
-            "$location"
+            "$location" \
+            "${BU_CONFIG_PROPERTIES[$name,reload]:-}"
     done
-} | bu_out_from_tsv --columns name,value,origin,phase,default,allowed,module,description,location | bu_out --format "$format" ${columns:+--columns "$columns"}
+} | bu_out_from_tsv --columns name,value,origin,phase,default,allowed,module,description,location,reload | bu_out --format "$format" ${columns:+--columns "$columns"}
 
 local exit_code=0
 bu_glob_report_missing setting seen "${names[@]}" || exit_code=1

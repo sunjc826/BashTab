@@ -199,6 +199,9 @@ bu_config_layer_file()
 #   - `--hint "text"`: description shown by `bu set-config --list`
 #   - `--env-only`: (static phases) only the environment can set it, never a
 #     settings file or `bu set-config`
+#   - `--reload`: other values are derived from the setting at activation, so
+#     `bu set-config` asks for the shell to be reloaded after changing it (see
+#     bu_request_reload). Kept as BU_CONFIG_PROPERTIES[NAME,reload]
 #   - `--default-for VARIANT VALUE`: (repeatable) the default while the
 #     phase's variant is VARIANT, instead of --default
 #
@@ -227,6 +230,7 @@ bu_config_register()
     local has_enum=false
     local is_bool=false
     local is_env_only=false
+    local is_reload=false
     local -A default_for=()
     local presets=
     while (($#))
@@ -301,6 +305,10 @@ bu_config_register()
             ;;
         --env-only)
             is_env_only=true
+            shift
+            ;;
+        --reload)
+            is_reload=true
             shift
             ;;
         --default-for)
@@ -392,6 +400,12 @@ bu_config_register()
     [[ -n "$presets" ]] && BU_CONFIG_PROPERTIES[$name,presets]=$presets
     "$is_bool" && BU_CONFIG_PROPERTIES[$name,bool]=true
     "$is_env_only" && BU_CONFIG_PROPERTIES[$name,env_only]=true
+    if "$is_reload"
+    then
+        BU_CONFIG_PROPERTIES[$name,reload]=true
+    else
+        unset 'BU_CONFIG_PROPERTIES[$name,reload]'
+    fi
     [[ -n "$layer" ]] && BU_CONFIG_PROPERTIES[$name,layer]=$layer
     [[ -n "$complete_values_fn" ]] && BU_CONFIG_PROPERTIES[$name,complete_values_fn]=$complete_values_fn
     # Stamp the owning module (mirrors __bu_stamp_command_module and the
