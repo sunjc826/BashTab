@@ -1345,14 +1345,14 @@ __bu_file_metadata_append()
         local line i=0
         while IFS= read -r line; do reg_sizes+=("$line"); done < <(stat -c '%s' -- "${regs[@]}" 2>/dev/null)
         while ((${#reg_sizes[@]} < ${#regs[@]})); do reg_sizes+=(0); done
-        for f in "${regs[@]}"; do sz_map["$f"]=${reg_sizes[i]}; ((i++)); done
+        for f in "${regs[@]}"; do sz_map["$f"]=${reg_sizes[i]}; i=$((i + 1)); done
     fi
     if ((${#links[@]} > 0)); then
         local -a link_sizes=()
         local line i=0
         while IFS= read -r line; do link_sizes+=("$line"); done < <(stat -L -c '%s' -- "${links[@]}" 2>/dev/null)
         while ((${#link_sizes[@]} < ${#links[@]})); do link_sizes+=(0); done
-        for f in "${links[@]}"; do sz_map["$f"]=${link_sizes[i]}; ((i++)); done
+        for f in "${links[@]}"; do sz_map["$f"]=${link_sizes[i]}; i=$((i + 1)); done
     fi
 
     # --- Batch file(1) for type tags (regular files, not symlinks) ---
@@ -1361,7 +1361,7 @@ __bu_file_metadata_append()
         local -a ftypes=()
         local line i=0
         while IFS= read -r line; do ftypes+=("$line"); done < <(file -b -- "${regs[@]}" 2>/dev/null)
-        for f in "${regs[@]}"; do type_map["$f"]=${ftypes[i]}; ((i++)); done
+        for f in "${regs[@]}"; do type_map["$f"]=${ftypes[i]}; i=$((i + 1)); done
     fi
 
     # --- Build colored metadata ---

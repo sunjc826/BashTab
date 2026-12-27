@@ -994,6 +994,30 @@ function test_autocomplete_preserves_caller_shell_options { #@test
     assert_line --regexp '^flags=.*x'
 }
 
+function test_autocomplete_file_metadata_keeps_errexit_caller { #@test
+    # An external completion returning an existing file without metadata gets
+    # file hints outside the engine's `set +e` scope; `((i++))` from 0 there
+    # ended a `set -e` caller. The links array has its own counter.
+    ln -s /etc/hosts "$BATS_TEST_TMPDIR"/link
+    run bash -c '
+        source "$1"/bu_entrypoint.sh &>/dev/null
+        link=$2
+        complete_file() { COMPREPLY=(/etc/hosts); }
+        complete_link() { COMPREPLY=("$link"); }
+        complete -F complete_file bu_test_file_cmd
+        complete -F complete_link bu_test_link_cmd
+        set -e
+        for cmd in bu_test_file_cmd bu_test_link_cmd
+        do
+            bu_autocomplete_get_autocompletions "$cmd" /
+            echo "$cmd ${#COMPREPLY[@]} ${#BU_COMPREPLY_METADATA[@]}"
+        done
+    ' _ "$BU_DIR" "$BATS_TEST_TMPDIR"/link
+    assert_success
+    assert_line "bu_test_file_cmd 1 1"
+    assert_line "bu_test_link_cmd 1 1"
+}
+
 # ===========================================================================
 # --options-of / --options-at completion path bugs
 # ===========================================================================
