@@ -171,7 +171,7 @@ __bu_init_remote_vscode()
                 if [[ "${VISUAL:-}" == code* || "${EDITOR:-}" == code* ]]
                 then
                     export VISUAL=
-                    export EDITOR=$default_editor
+                    export EDITOR=$BU_DEFAULT_EDITOR
                 fi
                 return
             fi
@@ -189,13 +189,13 @@ __bu_init_remote_vscode()
             bu_log_err Cannot find code binary
             return 1
         fi
-        if [[ -z "$VISUAL" || -z "$EDITOR" ]]
+        if [[ -z "${VISUAL-}" || -z "${EDITOR-}" ]]
         then
             if bu_vscode_is_socket_inactive
             then
                 rm -f "$BU_OUT_DIR"/VSCODE_IPC_HOOK_CLI.sock "$BU_OUT_DIR"/vscode_server_instance
                 export VISUAL=
-                export EDITOR=$default_editor
+                export EDITOR=$BU_DEFAULT_EDITOR
                 bu_log_warn code server is not running
             else
                 export VISUAL=$BU_LIB_BIN_DIR/bu_code_wait.sh

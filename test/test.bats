@@ -1489,6 +1489,60 @@ function test_command_scan_runs_once_per_activation { #@test
     assert_line "no-compat-cache"
 }
 
+# Activate in a `set -u` external terminal that has a cached vscode server link
+# and no VISUAL/EDITOR.
+# $1: live, or dead for a `code` whose --status says the server is not running
+__activate_with_vscode_server() {
+    local -r sandbox=$BATS_TEST_TMPDIR/vscode
+    local -r remote_cli=$sandbox/out/srv/server/bin/remote-cli
+    local tool
+    mkdir -p "$sandbox"/{bin,home/.vscode-server} "$remote_cli"
+    ln -s "$sandbox/out/srv" "$sandbox/out/vscode_server_instance"
+    ln -s /dev/null "$sandbox/out/VSCODE_IPC_HOOK_CLI.sock"
+    if [[ "$1" == dead ]]; then
+        printf '#!/bin/sh\necho Version\n' > "$remote_cli/code"
+        chmod +x "$remote_cli/code"
+    fi
+
+    # Only these two come from the caller's PATH: a `code` installed next to
+    # them would be found before the one in remote-cli, which is appended.
+    for tool in bash timeout; do
+        ln -s "$(type -P "$tool")" "$sandbox/bin/$tool"
+    done
+    run env -i PATH="$sandbox/bin:/usr/bin:/bin" HOME="$sandbox/home" USER="${USER:-}" \
+        TERM=xterm BU_OUT_DIR="$sandbox/out" bash -c '
+        set -u
+        source "$1"/activate >/dev/null 2>"$2"/err || exit
+        echo "VISUAL=${VISUAL-<unset>}"
+        echo "EDITOR=${EDITOR-<unset>}"
+        echo "default=$BU_DEFAULT_EDITOR"
+    ' _ "$DIR/.." "$sandbox"
+}
+
+function test_init_vscode_live_server_under_nounset { #@test
+    type -P timeout >/dev/null || skip "timeout is not installed"
+    [[ ! -x /usr/bin/code ]] || skip "/usr/bin/code shadows the sandbox's remote-cli"
+    __activate_with_vscode_server live
+    assert_success
+    assert_line --regexp '^VISUAL=.*/bu_code_wait\.sh$'
+    assert_line --regexp '^EDITOR=.*/bu_code_wait\.sh$'
+}
+
+function test_init_vscode_dead_server_falls_back_to_default_editor { #@test
+    type -P timeout >/dev/null || skip "timeout is not installed"
+    [[ ! -x /usr/bin/code ]] || skip "/usr/bin/code shadows the sandbox's remote-cli"
+    __activate_with_vscode_server dead
+    assert_success
+    assert_line "VISUAL="
+    assert [ ! -L "$BATS_TEST_TMPDIR/vscode/out/vscode_server_instance" ]
+    assert [ ! -L "$BATS_TEST_TMPDIR/vscode/out/VSCODE_IPC_HOOK_CLI.sock" ]
+    local -r default=${lines[2]#default=}
+    # Empty only when no editor of the preference lists is installed.
+    if [[ -n "$default" ]]; then
+        assert_line "EDITOR=$default"
+    fi
+}
+
 # ===========================================================================
 # bu new-command scaffolding: --source vs --source-isolated
 # ===========================================================================
