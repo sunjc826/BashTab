@@ -561,7 +561,7 @@ and always close/wait; the helper preserves validator and extractor failures.
 
 Case-pattern alternatives equal modulo leading `-`/`+` and case
 (`--select|select|SELECT`) collapse into one row: the **first** form wins
-(the row switches to a typed prefix so `compgen` keeps it), metadata lists
+(the row switches to a typed prefix so the prefix filter keeps it), metadata lists
 `aka <other forms>`, and using any form excludes the group. Alternatives that
 differ after normalization (`-v|--verb`, `--json|--yaml`) stay separate rows.
 Put the preferred insert form first in the pattern.

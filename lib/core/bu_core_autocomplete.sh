@@ -179,7 +179,7 @@ bu_autocomplete_def_compopt
 # Split a leading quote (single or double) off a word being completed, so the
 # completion machinery can match and display candidates without the quote, then
 # re-attach it at insertion time.  Candidates cannot carry the opening quote
-# through `compgen -W`, and a leading `'` would otherwise be misread by fzf as
+# through the prefix filter, and a leading `'` would otherwise be misread by fzf as
 # an extended-search operator when seeding --query.
 #
 # *Params*:
@@ -1879,6 +1879,162 @@ __bu_autocomplete_normalize_option()
     __bu_autocomplete_normalize_option_out=${__bu_autocomplete_normalize_option_t,,}
 }
 
+# *Description*:
+# Keep the words of `COMPREPLY` that start with a prefix, in order, each with
+# its `BU_COMPREPLY_METADATA` entry. Like `compgen -W`, an entry holding
+# several words (spaces or tabs) contributes each of them, but nothing is
+# expanded: `$HOME` and `a*b` stay as they are.
+#
+# *Params*:
+# - `$1`: Word being completed, as typed. It is dequoted first, like `compgen`
+#   does: quotes are removed, closed or still open, anywhere in the word, and a
+#   backslash gives the character after it (`\\` is one backslash), except
+#   between single quotes. An empty prefix matches every word.
+#
+# *Returns*:
+# - `${COMPREPLY[@]}`: Matching words
+# - `${BU_COMPREPLY_METADATA[@]}`: Metadata of the matching words that have
+#   any. Metadata covers the first entries only (option docs, with a
+#   completer's candidates after them), so this can be shorter than `COMPREPLY`
+#
+# *Notes*:
+# - Entries and metadata must not contain newlines or `\x1f`.
+# - Tens of thousands of candidates are normal here, and one bash statement per
+#   candidate costs seconds: match in awk, rebuild with whole-array expansions.
+__bu_autocomplete_filter_prefix()
+{
+    local -r word=$1
+    local prefix=
+    local quote=
+    local char
+    local i
+    local -r sep=$'\x1f'
+    local -a indices=()
+    local -a lines=()
+    local -a pairs=()
+    local -a head=()
+    local head_count=0
+    local tail_count
+    local head_kept
+    local is_whole_tail
+
+    for ((i = 0; i < ${#word}; i++))
+    do
+        char=${word:i:1}
+        if [[ "$char" == \\ && "$quote" != \' ]]
+        then
+            i=$((i + 1))
+            prefix+=${word:i:1}
+        elif [[ -n "$quote" && "$char" == "$quote" ]]
+        then
+            quote=
+        elif [[ -z "$quote" && "$char" == [\'\"] ]]
+        then
+            quote=$char
+        else
+            prefix+=$char
+        fi
+    done
+
+    if ((${#BU_COMPREPLY_METADATA[@]}))
+    then
+        indices=("${!BU_COMPREPLY_METADATA[@]}")
+        head_count=$((indices[-1] + 1))
+        if ((head_count != ${#BU_COMPREPLY_METADATA[@]}))
+        then
+            # Sparse (__bu_column_attach_hints sets single entries): fill the
+            # holes with empty entries so that it lines up with COMPREPLY
+            mapfile -t BU_COMPREPLY_METADATA < <(
+                LC_ALL=C paste -d "$sep" \
+                    <(printf '%s\n' "${indices[@]}") \
+                    <(printf '%s\n' "${BU_COMPREPLY_METADATA[@]}") \
+                | LC_ALL=C awk '{
+                    at = index($0, "\037")
+                    for (i = substr($0, 1, at - 1) + 0; row < i; row++) print ""
+                    print substr($0, at + 1)
+                    row++
+                }'
+            )
+        fi
+        if ((head_count > ${#COMPREPLY[@]}))
+        then
+            head_count=${#COMPREPLY[@]}
+        fi
+    fi
+    tail_count=$((${#COMPREPLY[@]} - head_count))
+
+    # Input: head_count lines `entry \x1f metadata`, then the other entries.
+    # Output: a line `HEAD_KEPT IS_WHOLE_TAIL`, the head words kept, each with
+    # its metadata, then the tail words kept, unless that is the whole tail.
+    # LC_ALL=C: BSD awk aborts on bytes that are invalid in the locale.
+    mapfile -t lines < <(
+        {
+            if ((head_count))
+            then
+                LC_ALL=C paste -d "$sep" \
+                    <(printf '%s\n' "${COMPREPLY[@]:0:head_count}") \
+                    <(printf '%s\n' "${BU_COMPREPLY_METADATA[@]:0:head_count}")
+            fi
+            if ((tail_count))
+            then
+                printf '%s\n' "${COMPREPLY[@]:head_count}"
+            fi
+        } | __BU_FILTER_PREFIX=$prefix LC_ALL=C awk \
+            -v head_count="$head_count" -v tail_count="$tail_count" '
+            # index(s, "") is 0, so an empty prefix needs its own test
+            function is_match(word) {
+                return prefix == "" || index(word, prefix) == 1
+            }
+            BEGIN {
+                # Not -v, which interprets backslash escapes
+                prefix = ENVIRON["__BU_FILTER_PREFIX"]
+                is_whole_tail = 1
+            }
+            NR <= head_count {
+                at = index($0, "\037")
+                metadata = substr($0, at)
+                word_count = split(substr($0, 1, at - 1), words)
+                for (i = 1; i <= word_count; i++)
+                    if (is_match(words[i])) head[++head_kept] = words[i] metadata
+                next
+            }
+            {
+                # Surrounding blanks count as splitting too
+                if (NF != 1 || length($1) != length($0)) is_whole_tail = 0
+                for (i = 1; i <= NF; i++) {
+                    if (is_match($i)) tail[++tail_kept] = $i
+                    else is_whole_tail = 0
+                }
+            }
+            END {
+                if (NR - head_count != tail_count) is_whole_tail = 0
+                print head_kept + 0, is_whole_tail
+                for (i = 1; i <= head_kept; i++) print head[i]
+                if (!is_whole_tail)
+                    for (i = 1; i <= tail_kept; i++) print tail[i]
+            }'
+    )
+    head_kept=${lines[0]% *}
+    is_whole_tail=${lines[0]#* }
+
+    pairs=("${lines[@]:1:head_kept}")
+    head=("${pairs[@]%%"$sep"*}")
+    if ((is_whole_tail))
+    then
+        # One slice, much cheaper than reading the entries back
+        COMPREPLY=("${head[@]}" "${COMPREPLY[@]:head_count}")
+    else
+        COMPREPLY=("${head[@]}" "${lines[@]:1+head_kept}")
+    fi
+    BU_COMPREPLY_METADATA=("${pairs[@]#*"$sep"}")
+    if ((${#pairs[@]} && !${#BU_COMPREPLY_METADATA[@]}))
+    then
+        # Before Bash 5, a single element that becomes empty is dropped
+        BU_COMPREPLY_METADATA=("")
+    fi
+    return 0
+}
+
 __bu_autocomplete_completion_func_master_helper()
 {
     local completion_command_path=$1
@@ -1996,8 +2152,8 @@ __bu_autocomplete_completion_func_master_helper()
                     [[ -n "$_opt" ]] && line_options+=("$_opt")
                 done
                 # Update BU_RET so the non-alias code path below also
-                # gets the cleaned tokens (avoids spaces breaking
-                # compgen -W splitting at the end of the helper).
+                # gets the cleaned tokens (avoids spaces breaking the
+                # word splitting of the prefix filter at the end).
                 BU_RET=("${line_options[@]}")
 
                 # Alias heuristic: alternatives equal modulo leading -/+ and
@@ -2037,7 +2193,7 @@ __bu_autocomplete_completion_func_master_helper()
 
                     # Prefer the first form, unless the user has typed the
                     # prefix of another form (keeps the row alive through the
-                    # compgen prefix filter downstream)
+                    # prefix filter downstream)
                     local display_option=${line_options[0]}
                     for option in "${line_options[@]:1}"
                     do
@@ -2337,26 +2493,14 @@ __bu_autocomplete_completion_func_master_helper()
     # Note that if ansi colors are enabled, we must do the filtering up top individually (if we want to, but this can be a TODO)!
     if ! "$has_ansi_colors"
     then
-        
-        if ((${#BU_COMPREPLY_METADATA[@]}>0))
+        local -r had_metadata=${#BU_COMPREPLY_METADATA[@]}
+        __bu_autocomplete_filter_prefix "$cur_word"
+        if ((had_metadata && ${#COMPREPLY[@]} && !${#BU_COMPREPLY_METADATA[@]}))
         then
-            for ((i=0; i < ${#COMPREPLY[@]}; i++))
-            do
-                COMPREPLY[i]="${COMPREPLY[i]}"%"$i"
-            done
-            # bu_compgen -W "${COMPREPLY[*]}" -- "$cur_word"
-            mapfile -t COMPREPLY < <(compgen -W "${COMPREPLY[*]}" -- "$cur_word")
-            local idx
-            local filtered_bu_compreply_metadata=()
-            for ((i=0; i < ${#COMPREPLY[@]}; i++))
-            do
-                idx=${COMPREPLY[i]#*\%}
-                COMPREPLY[i]=${COMPREPLY[i]%\%*}
-                filtered_bu_compreply_metadata+=("${BU_COMPREPLY_METADATA[idx]}")
-            done
-            BU_COMPREPLY_METADATA=("${filtered_bu_compreply_metadata[@]}")
-        else
-            bu_compgen -W "${COMPREPLY[*]}" -- "$cur_word"
+            # Only entries without metadata are left. Empty metadata would make
+            # bu_autocomplete_get_autocompletions stat and describe every file
+            # among them, seconds for a thousand files.
+            BU_COMPREPLY_METADATA=("")
         fi
     fi
     cd "$original_cwd"
