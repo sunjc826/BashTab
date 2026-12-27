@@ -130,6 +130,57 @@ function test_bu_format_table_truncates_to_terminal_width { #@test
 bashtab  /a/very/long/path/th…'
 }
 
+function test_bu_format_table_survives_errexit_without_terminal { #@test
+    # A child bash, not `run bu_format_table`: `run` turns errexit off, so the
+    # call could not abort. The marker proves the caller got past the table.
+    run bash -c '
+        source "$1"/bu_entrypoint.sh &>/dev/null
+        unset COLUMNS TERM
+        set -eo pipefail
+        printf "%s\n" "{\"name\":\"a\",\"value\":\"1\"}" \
+            | bu_format_table --columns name,value --style classic
+        echo "reached end"
+    ' _ "$DIR"/.. </dev/null
+    assert_success
+    assert_output 'name  value
+----  -----
+a     1
+reached end'
+}
+
+function test_bu_out_term_width_unknown_term_defaults { #@test
+    # tput fails for a TERM without a terminfo entry; errexit must not fire
+    run bash -c '
+        source "$1"/bu_entrypoint.sh &>/dev/null
+        unset COLUMNS
+        TERM=no-such-terminal
+        set -eu
+        __bu_out_term_width
+        echo "width=$BU_RET"
+    ' _ "$DIR"/.. </dev/null
+    assert_success
+    assert_output 'width=80'
+}
+
+function test_bu_out_term_width_columns_values { #@test
+    local tput_log=$BATS_TEST_TMPDIR/tput.log
+    local err_log=$BATS_TEST_TMPDIR/err.log
+    local entry
+    local COLUMNS
+    local TERM=
+    tput() { echo "tput $*" >> "$tput_log"; }
+
+    for entry in 12x:80 080:80 0100:100 200:200 5:80 :80
+    do
+        COLUMNS=${entry%%:*}
+        __bu_out_term_width 2>> "$err_log"
+        assert_equal "COLUMNS=$COLUMNS width=$BU_RET" "COLUMNS=$COLUMNS width=${entry#*:}"
+    done
+    assert_equal "$(<"$err_log")" ''
+    # Without a TERM tput always fails, so it must not even be started
+    [[ ! -e "$tput_log" ]]
+}
+
 function test_bu_format_table_empty_input_explicit_columns_shows_header { #@test
     # With explicit --columns, render header + separator even for zero rows
     local out

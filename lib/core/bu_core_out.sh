@@ -396,15 +396,20 @@ __bu_out_colors_to_json()
 # bash-ide parse-func-sig
 __bu_out_term_width()
 {
+    # Must never fail the caller: commands run under `set -e`, often with no
+    # terminal (cron, ssh without -t, a job runner)
     BU_RET=${COLUMNS:-}
-    if [[ -z "$BU_RET" ]]
+    if [[ ! "$BU_RET" =~ ^[0-9]+$ && -n "${TERM:-}" ]]
     then
-        BU_RET=$(tput cols 2>/dev/null)
+        # Fails for a TERM this host has no terminfo entry for
+        BU_RET=$(tput cols 2>/dev/null) || true
     fi
-    if [[ -z "$BU_RET" ]] || (( BU_RET < 20 ))
+    if [[ ! "$BU_RET" =~ ^[0-9]+$ ]] || (( 10#$BU_RET < 20 ))
     then
         BU_RET=80
     fi
+    # No leading zeros: the caller passes it to jq --argjson
+    BU_RET=$((10#$BU_RET))
 }
 
 # MARK: Recordifiers (raw -> JSONL)
