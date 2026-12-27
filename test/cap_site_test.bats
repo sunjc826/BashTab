@@ -1,6 +1,6 @@
 #!/usr/bin/env -S bats --jobs 16
 #
-# Capability probe resolver hook (BU_CAP_MISS_RESOLVER) and site/*.sh glue.
+# Capability probing, its resolver hook (BU_CAP_MISS_RESOLVER) and site/*.sh glue.
 #
 # On managed environments (module systems, HPC clusters) a base shell is
 # missing fzf/jq/node until a site-specific load command runs.  A site file
@@ -81,6 +81,79 @@ function test_activation_succeeds_with_failing_resolver_under_set_e { #@test
     ' _ "$DIR"/..
     assert_success
     assert_output --partial "ACTIVATED cap=EMPTY"
+}
+
+# Compare __bu_cap_command_v with `command -v` for every kind of name.
+__test_compare_command_v() {
+    local name expected expected_status actual_status
+    for name in ls "$BASH" "$BATS_TEST_TMPDIR" echo cd [ if '[[' ']]' '{' '!' time \
+        __test_cv_function __test_cv_alias __test_cv_quoted __test_cv_quote \
+        definitely-not-a-real-binary-xyz /no/such/file ''
+    do
+        expected_status=0
+        expected=$(command -v -- "$name" 2>/dev/null) || expected_status=1
+        actual_status=0
+        __bu_cap_command_v "$name" || actual_status=$?
+        assert_equal "$name: $actual_status $BU_RET" "$name: $expected_status $expected"
+    done
+}
+
+function test_cap_command_v_matches_command_v { #@test
+    __test_cv_function() { :; }
+    alias __test_cv_alias='ls -l' __test_cv_quoted="echo it's" __test_cv_quote="'"
+
+    shopt -u expand_aliases
+    __test_compare_command_v
+    shopt -s expand_aliases
+    __test_compare_command_v
+
+    # Hashing off: the $(command -v) fallback
+    set +h
+    __test_compare_command_v
+    set -h
+}
+
+function test_cap_command_v_replaces_stale_hash_entry { #@test
+    local dir="$BATS_TEST_TMPDIR/stale-bin"
+    mkdir -p "$dir"
+    printf '#!/bin/sh\n' > "$dir/bats-stale-binary-xyz"
+    chmod +x "$dir/bats-stale-binary-xyz"
+    PATH="$dir:$PATH"
+    hash -p /no/such/place/bats-stale-binary-xyz bats-stale-binary-xyz
+
+    __bu_cap_command_v bats-stale-binary-xyz
+    assert_equal "$BU_RET" "$dir/bats-stale-binary-xyz"
+}
+
+function test_cap_probe_does_not_fork { #@test
+    command -v strace >/dev/null || skip "strace is not installed"
+    cat > "$BATS_TEST_TMPDIR/probe.sh" <<'EOF'
+bu_log_debug() { :; }
+a_function() { :; }
+source "$1"/lib/core/bu_core_cap.sh
+declare -A -g BU_CAP=()
+bu_cap_detect_platform
+bu_cap_probe file ls
+bu_cap_probe function a_function
+bu_cap_probe builtin echo
+bu_cap_probe missing definitely-not-a-real-binary-xyz
+echo "${BU_CAP[file]##*/} ${BU_CAP[function]} ${BU_CAP[builtin]} [${BU_CAP[missing]}]"
+EOF
+    local trace="$BATS_TEST_TMPDIR/strace.out"
+    run env -u BU_CAP_MISS_RESOLVER strace -f -qq -e trace=clone,clone3,fork,vfork \
+        -o "$trace" "$BASH" "$BATS_TEST_TMPDIR/probe.sh" "$DIR"/..
+    assert_success
+    assert_output "ls a_function echo []"
+    run grep -cE 'clone|fork' "$trace"
+    assert_output 0
+}
+
+function test_platform_id_matches_os_release { #@test
+    [[ -f /etc/os-release ]] || skip "no /etc/os-release"
+    local expected
+    expected=$(builtin source /etc/os-release && printf '%s' "${ID:-}")
+    bu_cap_detect_platform
+    assert_equal "$BU_PLATFORM_ID" "$expected"
 }
 
 function test_site_files_are_sourced_at_entrypoint { #@test

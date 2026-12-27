@@ -26,13 +26,33 @@ bu_cap_detect_platform()
     BU_PLATFORM_FAMILY=
     BU_PLATFORM_NAME=
 
-    if [[ -f /etc/os-release ]]; then
-        local id= id_like= name= version= pretty=
-        # Evaluate os-release safely into local variables
-        eval "$(grep -E '^(ID|ID_LIKE|NAME|VERSION|PRETTY_NAME|VERSION_ID)=' /etc/os-release \
-            | sed -e 's/^ID=/id=/' -e 's/^ID_LIKE=/id_like=/' \
-                  -e 's/^NAME=/name=/' -e 's/^VERSION_ID=/version=/' \
-                  -e 's/^VERSION=/version=/' -e 's/^PRETTY_NAME=/pretty=/')"
+    # -r as well: a failed redirection would abort activation under `set -e`
+    if [[ -f /etc/os-release && -r /etc/os-release ]]; then
+        local id= id_like= name= version= pretty= key val
+        # Builtins only, this runs on every activation. Of VERSION and
+        # VERSION_ID the later line wins; `|| [[ -n "$key" ]]` keeps a last
+        # line that has no newline.
+        while IFS='=' read -r key val || [[ -n "$key" ]]
+        do
+            if [[ "$val" == \'*\' ]]; then
+                val=${val:1:${#val}-2}
+            else
+                [[ "$val" == \"*\" ]] && val=${val:1:${#val}-2}
+                # Undo the shell escapes os-release allows (\" \$ \` \\)
+                if [[ "$val" == *\\* ]]; then
+                    val=${val//\\\\/$'\001'}
+                    val=${val//\\/}
+                    val=${val//$'\001'/\\}
+                fi
+            fi
+            case "$key" in
+            ID)                 id=$val ;;
+            ID_LIKE)            id_like=$val ;;
+            NAME)               name=$val ;;
+            VERSION|VERSION_ID) version=$val ;;
+            PRETTY_NAME)        pretty=$val ;;
+            esac
+        done < /etc/os-release
 
         # Strip quotes
         id=${id//\"/}
@@ -55,6 +75,55 @@ bu_cap_detect_platform()
 
 # ── Binary probing ────────────────────────────────────────────────────
 
+# *Description*:
+# `command -v NAME` into `BU_RET`, without the `$(...)` subshell. PATH is
+# searched again through `hash`, which also replaces a stale hash entry. With
+# hashing off (`set +h`) `hash` cannot be used, so this falls back to the
+# subshell.
+#
+# *Params*:
+# - `$1`: command name or path
+#
+# *Returns*:
+# - `$BU_RET`: what `command -v` prints (alias definition, function, builtin or
+#   keyword name, file path), empty if not found
+# - Exit code: 0 if found, 1 if not
+# bash-ide parse-func-sig
+__bu_cap_command_v()
+{
+    local -r name=$1
+    local value
+    BU_RET=
+    [[ -n "$name" ]] || return 1
+    # Same order as bash: alias, keyword, function, builtin, file
+    if [[ -n "${BASH_ALIASES[$name]+x}" ]] && shopt -q expand_aliases; then
+        value=${BASH_ALIASES[$name]}
+        if [[ "$value" == "'" ]]; then
+            value="\\'"
+        else
+            value="'${value//\'/$'\'\\\'\''}'"
+        fi
+        BU_RET="alias $name=$value"
+        return 0
+    fi
+    case "$name" in
+    if|then|else|elif|fi|case|esac|for|select|while|until|do|done|in|function|time|'{'|'}'|'!'|'[['|']]'|coproc)
+        BU_RET=$name
+        return 0
+        ;;
+    esac
+    if declare -F -- "$name" &>/dev/null; then
+        BU_RET=$name
+    elif [[ "$name" == */* ]]; then
+        [[ -x "$name" && ! -d "$name" ]] && BU_RET=$name
+    elif [[ $- != *h* ]]; then
+        BU_RET=$(command -v -- "$name" 2>/dev/null) || BU_RET=
+    elif hash -- "$name" 2>/dev/null; then
+        BU_RET=${BASH_CMDS[$name]:-$name}    # no hash entry: a builtin
+    fi
+    [[ -n "$BU_RET" ]]
+}
+
 # Probe for a single capability binary.
 #
 # Params:
@@ -69,10 +138,10 @@ bu_cap_detect_platform()
 bu_cap_probe()
 {
     local cap=$1 binary=$2 fallback=${3:-}
-    if command -v "$binary" &>/dev/null; then
-        BU_CAP[$cap]=$(command -v "$binary")
-    elif [[ -n "$fallback" ]] && command -v "$fallback" &>/dev/null; then
-        BU_CAP[$cap]=$(command -v "$fallback")
+    if __bu_cap_command_v "$binary"; then
+        BU_CAP[$cap]=$BU_RET
+    elif [[ -n "$fallback" ]] && __bu_cap_command_v "$fallback"; then
+        BU_CAP[$cap]=$BU_RET
     else
         # Miss: give a site-installed resolver one chance to make the binary
         # available on demand (module systems, etc.) before giving up.
@@ -83,10 +152,10 @@ bu_cap_probe()
         local resolver=${BU_CAP_MISS_RESOLVER:-}
         if [[ -n "$resolver" ]] && declare -F "$resolver" &>/dev/null; then
             "$resolver" "$cap" "$binary" &>/dev/null || true
-            if command -v "$binary" &>/dev/null; then
-                BU_CAP[$cap]=$(command -v "$binary")
-            elif [[ -n "$fallback" ]] && command -v "$fallback" &>/dev/null; then
-                BU_CAP[$cap]=$(command -v "$fallback")
+            if __bu_cap_command_v "$binary"; then
+                BU_CAP[$cap]=$BU_RET
+            elif [[ -n "$fallback" ]] && __bu_cap_command_v "$fallback"; then
+                BU_CAP[$cap]=$BU_RET
             else
                 BU_CAP[$cap]=
             fi
