@@ -1,6 +1,7 @@
 #!/usr/bin/env -S bats --jobs 16
 #
-# Capability probing, its resolver hook (BU_CAP_MISS_RESOLVER) and site/*.sh glue.
+# Capability probing, its resolver and preset hooks (BU_CAP_MISS_RESOLVER,
+# BU_CAP_PRESET) and site/*.sh glue.
 #
 # On managed environments (module systems, HPC clusters) a base shell is
 # missing fzf/jq/node until a site-specific load command runs.  A site file
@@ -154,6 +155,62 @@ function test_platform_id_matches_os_release { #@test
     expected=$(builtin source /etc/os-release && printf '%s' "${ID:-}")
     bu_cap_detect_platform
     assert_equal "$BU_PLATFORM_ID" "$expected"
+}
+
+function test_cap_preset_replaces_probe { #@test
+    local probed=false
+    bu_cap_probe() { probed=true; }
+    __test_preset() { BU_CAP=([jq]=/preset/jq [docker]=/preset/docker [docker,sudo]=); }
+    BU_CAP_PRESET=__test_preset
+
+    bu_cap_detect_platform
+    local platform=$BU_PLATFORM_ID
+    BU_PLATFORM_ID=not-detected
+    bu_cap_init
+
+    assert_equal "$probed" false
+    assert_equal "${BU_CAP[jq]}" /preset/jq
+    assert_equal "${#BU_CAP[@]}" 3
+    # The platform is detected with a preset too
+    assert_equal "$BU_PLATFORM_ID" "$platform"
+}
+
+function test_cap_preset_declining_falls_back_to_probe { #@test
+    local probed=false
+    bu_cap_probe() { probed=true; BU_CAP[$1]=/probed/$1; }
+    docker() { :; }    # keep `docker info` in bu_cap_probe_all off the real one
+    __test_preset() { BU_CAP[bats_preset_only]=/preset/x; return 1; }
+    BU_CAP_PRESET=__test_preset
+
+    bu_cap_init
+
+    assert_equal "$probed" true
+    assert_equal "${BU_CAP[jq]}" /probed/jq
+    assert_equal "${BU_CAP[bats_preset_only]-unset}" unset
+}
+
+function test_cap_preset_empty_or_undefined_probes { #@test
+    local probed preset
+    bu_cap_probe() { probed=true; BU_CAP[$1]=; }
+    for preset in "" __test_no_such_function
+    do
+        probed=false
+        BU_CAP_PRESET=$preset
+        bu_cap_init
+        assert_equal "$preset: $probed" "$preset: true"
+    done
+}
+
+function test_activation_succeeds_with_declining_preset_under_set_e { #@test
+    run bash -c '
+        set -e
+        __test_preset() { BU_CAP[bats_preset_only]=x; false; return 1; }
+        BU_CAP_PRESET=__test_preset
+        source "$1"/bu_entrypoint.sh >/dev/null 2>&1
+        echo "ACTIVATED ${BU_CAP[bats_preset_only]-unset} ${BU_CAP[gfind]:+probed}"
+    ' _ "$DIR"/..
+    assert_success
+    assert_output "ACTIVATED unset probed"
 }
 
 function test_site_files_are_sourced_at_entrypoint { #@test

@@ -11,6 +11,7 @@
 #   BU_PLATFORM_NAME       e.g. "Ubuntu 24.04.1 LTS" from VERSION / PRETTY_NAME
 #   BU_CAP                 associative array: capability name → binary path (or "")
 #   BU_CAP_MISS_RESOLVER   optional function name invoked on a probe miss (site glue)
+#   BU_CAP_PRESET          optional function name that fills BU_CAP instead of the probe (site glue)
 #   BU_PKG_MAP             associative array: binary → "distro:pkg distro:pkg … pip:pkg"
 #   BU_COMMAND_UNAVAILABLE associative array: command → reason (populated by registration)
 
@@ -606,7 +607,17 @@ bu_cap_init()
     declare -A -g BU_CAP=()
 
     bu_cap_detect_platform
-    bu_cap_probe_all
+
+    # Site code that knows its hosts may fill BU_CAP itself (see
+    # site/README.md). Non-zero means "not one of my hosts": drop whatever it
+    # assigned and probe. Being an `if` condition, it cannot trip `set -e`.
+    local preset=${BU_CAP_PRESET:-}
+    if [[ -n "$preset" ]] && declare -F -- "$preset" &>/dev/null && "$preset"; then
+        bu_log_debug "Capabilities from preset $preset, not probed"
+    else
+        declare -A -g BU_CAP=()
+        bu_cap_probe_all
+    fi
 
     bu_log_info "Platform: ${BU_PLATFORM_NAME:-unknown} (${BU_PLATFORM_ID:-unknown})"
     local cap

@@ -60,6 +60,43 @@ __bu_site_resolve_module() {
 BU_CAP_MISS_RESOLVER=__bu_site_resolve_module
 ```
 
+## Capability preset hook
+
+Probing runs on every activation, and part of it is slow: when `docker` is
+found, `docker info` is run to learn whether it needs sudo. On a group of hosts
+that are set up alike the answers never change, so a site can supply them.
+
+Set `BU_CAP_PRESET` to the name of a function. `bu_cap_init` calls it, without
+arguments, instead of probing:
+
+- To answer for this host, assign the `BU_CAP` entries the probe would (name →
+  path, plus `docker,sudo`, which is `sudo` or empty) and return 0. Nothing is
+  probed and `BU_CAP_MISS_RESOLVER` is not called, so **a capability the preset
+  leaves out counts as missing**.
+- To decline (not one of its hosts), return non-zero. Anything it put in
+  `BU_CAP` is discarded and the normal probe runs. This never aborts activation.
+
+If the variable is empty or names no function, the normal probe runs. The
+platform (`BU_PLATFORM_*`) is detected either way, before the preset is called.
+
+Example:
+
+```bash
+# site/10_cap_preset.sh
+_site_cap_preset()
+{
+    [[ "$HOSTNAME" == build-* ]] || return 1    # not one of our hosts: probe
+    # ...and every other capability these hosts have
+    BU_CAP=([jq]=/usr/bin/jq [docker]=/usr/bin/docker [docker,sudo]=)
+}
+
+# BU_CAP_PRESET= in the environment brings the probe back
+: "${BU_CAP_PRESET=_site_cap_preset}"
+```
+
+To see what the probe finds on a host, as a starting point for the list, run
+`declare -p BU_CAP` in an activated shell with the preset turned off.
+
 ## Shopt synopsis overrides
 
 `bu get-shopt-option` ships a static synopsis table covering vanilla bash's
