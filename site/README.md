@@ -60,6 +60,14 @@ __bu_site_resolve_module() {
 BU_CAP_MISS_RESOLVER=__bu_site_resolve_module
 ```
 
+`./setup` sources `site/*.sh` as well, and calls the resolver as
+`<resolver> node node` when `node` is missing or older than 18. BashTab is not
+loaded there: apart from `BU_DIR`, a site file and its resolver cannot count on
+any `bu_*` function or variable. The resolver has to put a real `node` binary
+on `PATH`, ideally in front, with `corepack` next to it if pnpm is not
+installed. A site `node` function that loads node on first use is only tried
+when the resolver did not provide one.
+
 ## Capability preset hook
 
 Probing runs on every activation, and part of it is slow: when `docker` is

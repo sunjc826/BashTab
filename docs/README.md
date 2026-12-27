@@ -137,7 +137,7 @@ An opt-in Alt+T selector previews a registered timeout wrapper and its automatic
 ### 🔌 Fig spec integration
 BashTab can use [Fig completion specs](https://github.com/withfig/autocomplete) as a fallback when no native bash completion exists (715+ CLIs).
 
-**Setup** (handled automatically by `./setup`):
+**Setup** (handled automatically by `./setup`; needs Node.js 18 or later and pnpm, which `./setup` can also get from a [site resolver](../site/README.md#capability-resolver-hook) and from corepack):
 ```sh
 git submodule update --init fig_specs
 cd fig_specs && pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts && pnpm exec autocomplete-tools compile && node ../fig_convert_to_json.mjs

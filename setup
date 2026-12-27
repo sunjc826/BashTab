@@ -15,12 +15,137 @@ cd "$BASH_TAB_ROOT"
 FIG_INSTALL_CMD="pnpm install --ignore-workspace --frozen-lockfile --ignore-scripts"
 FIG_COMPILE_CMD="pnpm exec autocomplete-tools compile"
 FIG_BUILD_CMD="cd fig_specs && $FIG_INSTALL_CMD && $FIG_COMPILE_CMD && node ../fig_convert_to_json.mjs"
+FIG_NODE_MIN_MAJOR=18
+FIG_COREPACK_BIN="$BASH_TAB_ROOT/tmp/corepack-bin"
+FIG_PNPM_FETCH_TIMEOUT_MS=120000
+
+# ── Site glue ──
+# The files bu_entrypoint.sh sources, in the same order. They may define a
+# BU_CAP_MISS_RESOLVER (see site/README.md). Site code is not written for
+# strict mode, so it never runs under it.
+BU_DIR=$BASH_TAB_ROOT
+set +euo pipefail
+for site_file in "$BU_DIR"/site/*.sh; do
+    # shellcheck disable=SC1090
+    [[ -f "$site_file" ]] && source "$site_file"
+done
+set -euo pipefail
+
+# ── Fig toolchain ──
+# Look for files (`type -P`), not `command -v`: a site may define a `node`
+# function that loads node on first use, which leaves corepack off PATH.
+
+# Set node_version from the node binary $1; fail if it is too old or broken.
+node_is_usable() {
+    node_version=$("$1" --version 2>/dev/null) || node_version=
+    [[ "$node_version" =~ ^v([0-9]+)\. ]] && ((BASH_REMATCH[1] >= FIG_NODE_MIN_MAJOR))
+}
+
+# Set node_path and node_version from the first node on PATH.
+find_node() {
+    hash -r
+    node_version=
+    node_path=$(type -P node) && node_is_usable "$node_path"
+}
+
+# Like find_node, after site code ran. A node it added behind an unusable one
+# (PATH appended to) is moved to the front.
+# $1: the nodes that were on PATH before, one per line
+find_site_node() {
+    local candidate
+    find_node && return 0
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" && $'\n'"$1"$'\n' != *$'\n'"$candidate"$'\n'* ]] || continue
+        if node_is_usable "$candidate"; then
+            PATH="${candidate%/*}:$PATH"
+            break
+        fi
+    done <<<"$(type -aP node)"
+    find_node
+}
+
+# Runs in this shell, so that changes to PATH are kept.
+call_site_function() {
+    set +euo pipefail
+    "$@" &>/dev/null
+    set -euo pipefail
+}
+
+# Get a usable node on PATH, with the site's help if there is none.
+provide_node() {
+    local -r resolver=${BU_CAP_MISS_RESOLVER:-}
+    local nodes_before
+    find_node && return 0
+    nodes_before=$(type -aP node) || true
+
+    if [[ -n "$resolver" ]] && declare -F "$resolver" >/dev/null; then
+        call_site_function "$resolver" node node
+        if find_site_node "$nodes_before"; then
+            echo "[fig] node provided by site resolver: $node_path ($node_version)"
+            return 0
+        fi
+    fi
+    if declare -F node >/dev/null; then
+        call_site_function node --version
+        if find_site_node "$nodes_before"; then
+            echo "[fig] node provided by site node function: $node_path ($node_version)"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+# Get pnpm on PATH, from corepack if it is not installed. This has to be a
+# file: pnpm scripts start pnpm again in child processes.
+provide_pnpm() {
+    type -P pnpm >/dev/null && return 0
+    type -P corepack >/dev/null || return 1
+    mkdir -p "$FIG_COREPACK_BIN" || return 1
+    corepack enable --install-directory "$FIG_COREPACK_BIN" pnpm || return 1
+    PATH="$FIG_COREPACK_BIN:$PATH"
+    pnpm_from_corepack=true
+}
+
+# The first run of a corepack shim downloads pnpm. Do it here, with a time
+# limit, and in fig_specs, whose package.json pins the version. node keeps the
+# time because macOS has no `timeout`.
+activate_corepack_pnpm() {
+    local version
+    export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+    version=$(cd fig_specs && node -e '
+        const [timeout, command, ...args] = process.argv.slice(1);
+        const result = require("child_process").spawnSync(command, args, {
+            stdio: "inherit", timeout: Number(timeout), killSignal: "SIGKILL",
+        });
+        if (result.error) console.error(String(result.error));
+        process.exit(result.status === null ? 1 : result.status);
+    ' "$FIG_PNPM_FETCH_TIMEOUT_MS" pnpm --version) || return 1
+    echo "[fig] pnpm provided by corepack: $FIG_COREPACK_BIN/pnpm ($version)"
+}
+
+print_fig_instructions() {
+    echo "       Install Node.js $FIG_NODE_MIN_MAJOR or later and pnpm, then run:"
+    echo "         git submodule update --init fig_specs"
+    echo "         $FIG_BUILD_CMD"
+}
 
 echo "=== BashTab setup ==="
 echo ""
 
 # ── Fig specs (optional, requires Node.js + pnpm) ──
-if command -v node &>/dev/null && command -v pnpm &>/dev/null; then
+fig_toolchain=false
+pnpm_from_corepack=false
+if provide_node; then
+    # From here on, run the files rather than any site function of that name
+    unset -f node corepack pnpm || true
+    if provide_pnpm; then
+        fig_toolchain=true
+    fi
+elif [[ -n "$node_path" ]]; then
+    echo "[fig] $node_path (${node_version:-does not run}) cannot be used: Node.js $FIG_NODE_MIN_MAJOR or later is needed."
+fi
+
+if "$fig_toolchain"; then
     if [[ -f fig_specs/build/act.json ]]; then
         echo "[fig] Specs already built (fig_specs/build/).  Skipping."
         echo "       Run '$FIG_BUILD_CMD' to rebuild."
@@ -30,7 +155,12 @@ if command -v node &>/dev/null && command -v pnpm &>/dev/null; then
             echo "       WARNING: could not initialise fig_specs submodule."
             echo "       Fig-powered completions will not be available."
         }
-        if [[ -f fig_specs/package.json ]]; then
+        if [[ ! -f fig_specs/package.json ]]; then
+            :
+        elif "$pnpm_from_corepack" && ! activate_corepack_pnpm; then
+            echo "[fig] corepack could not provide pnpm — skipping Fig specs."
+            print_fig_instructions
+        else
             echo "[fig] Installing dependencies ($FIG_INSTALL_CMD)…"
             (cd fig_specs && $FIG_INSTALL_CMD) || {
                 echo "       WARNING: pnpm install failed."
@@ -46,10 +176,8 @@ if command -v node &>/dev/null && command -v pnpm &>/dev/null; then
         fi
     fi
 else
-    echo "[fig] Node.js or pnpm not found — skipping Fig specs."
-    echo "       Install Node.js and pnpm, then run:"
-    echo "         git submodule update --init fig_specs"
-    echo "         $FIG_BUILD_CMD"
+    echo "[fig] Node.js $FIG_NODE_MIN_MAJOR+ or pnpm not found — skipping Fig specs."
+    print_fig_instructions
 fi
 
 echo ""
