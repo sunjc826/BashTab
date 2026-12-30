@@ -32,7 +32,7 @@ while (($#))
 do
     bu_parse_multiselect $# "$1"
     case "$1" in
-    -h|--help)
+    -h|--help) # _FLAG
         # Print help
         is_help=true
         ;;
