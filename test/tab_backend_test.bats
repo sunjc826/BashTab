@@ -234,6 +234,46 @@ function test_readline_stash_func_nothing_to_add_retries_original { #@test
     assert_equal "$(complete -p tbcmd)" "complete -F _tb_empty_completion tbcmd"
 }
 
+# Run the engine as the readline backend does for `tbcmd $1`, with a
+# completion function that offers `TB_PATHS`
+function __tb_collect_paths {
+    complete -F _tb_paths_completion tbcmd
+    command_line=(tbcmd "$1")
+    COMPREPLY=()
+    compopt_options=()
+    __BU_COMPOPT_RECORD_ONLY=true
+    __bu_autocomplete_readline_collect
+    __BU_COMPOPT_RECORD_ONLY=false
+}
+
+function _tb_paths_completion {
+    COMPREPLY=("${TB_PATHS[@]}")
+}
+
+function test_readline_collect_paths_from_one_directory_are_filenames { #@test
+    local -a command_line compopt_options
+    local -a TB_PATHS=("$BATS_TEST_TMPDIR/a b/" "$BATS_TEST_TMPDIR/c")
+    mkdir -p "${TB_PATHS[@]}"
+    __tb_collect_paths "$BATS_TEST_TMPDIR/"
+    assert_equal "${compopt_options[*]}" filenames
+    # Left to readline to quote and to mark
+    assert_equal "${COMPREPLY[0]}" "$BATS_TEST_TMPDIR/a b"
+}
+
+function test_readline_collect_paths_from_several_directories_are_shown_whole { #@test
+    local -a command_line compopt_options
+    local -a TB_PATHS=("$BATS_TEST_TMPDIR/a b/commands" "$BATS_TEST_TMPDIR/c/commands")
+    mkdir -p "${TB_PATHS[@]}"
+    # Readline would list two `filenames` entries as `commands/ commands/`
+    __tb_collect_paths "$BATS_TEST_TMPDIR/"
+    assert_equal "${compopt_options[*]}" ''
+    [[ "${COMPREPLY[0]}" == "$BATS_TEST_TMPDIR/a\\ b/commands"* ]] || fail "not quoted: ${COMPREPLY[0]}"
+    [[ "${COMPREPLY[1]}" == "$BATS_TEST_TMPDIR/c/commands"* ]] || fail "not whole: ${COMPREPLY[1]}"
+    # In an open quote there is nothing to escape
+    __tb_collect_paths "\"$BATS_TEST_TMPDIR/"
+    [[ "${COMPREPLY[0]}" == "$BATS_TEST_TMPDIR/a b/commands"* ]] || fail "quoted twice: ${COMPREPLY[0]}"
+}
+
 function _tb_probe_completion {
     TB_SEEN_COMP_TYPE=${COMP_TYPE-unset}
     COMPREPLY=(alpha beta)

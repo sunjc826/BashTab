@@ -608,7 +608,14 @@ lists the candidates and honours inputrc settings (`show-all-if-ambiguous`,
 lists only when the command before it was `complete`, a Tab on an unchanged
 line rebinds the second key sequence to `possible-completions`. Command names
 and filename completions are left undescribed: readline displays a filename's
-last path component only.
+last path component only. Paths from different directories (`bu new-command
+--dir`) are therefore not handed over as filenames, and are listed in full.
+
+The engine does not filter coloured candidates (existing paths, `--ansi`
+lists) by the word being completed: fzf does that with its query. `readline`
+and `bu_get_completion_candidates` strip the colours and then filter by prefix
+(`__bu_autocomplete_tab_collect_plain`), ignoring case when readline's
+`completion-ignore-case` is on.
 
 The engine runs in the completion function, not the handler, because bash
 blanks the line for as long as a `bind -x` handler runs: the handler only

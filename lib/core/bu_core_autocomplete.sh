@@ -1880,44 +1880,22 @@ __bu_autocomplete_normalize_option()
 }
 
 # *Description*:
-# Keep the words of `COMPREPLY` that start with a prefix, in order, each with
-# its `BU_COMPREPLY_METADATA` entry. Like `compgen -W`, an entry holding
-# several words (spaces or tabs) contributes each of them, but nothing is
-# expanded: `$HOME` and `a*b` stay as they are.
+# Remove the quoting from a word being completed, as `compgen` does: quotes go,
+# closed or still open, anywhere in the word, and a backslash gives the
+# character after it (`\\` is one backslash), except between single quotes.
 #
 # *Params*:
-# - `$1`: Word being completed, as typed. It is dequoted first, like `compgen`
-#   does: quotes are removed, closed or still open, anywhere in the word, and a
-#   backslash gives the character after it (`\\` is one backslash), except
-#   between single quotes. An empty prefix matches every word.
+# - `$1`: Word being completed, as typed
 #
 # *Returns*:
-# - `${COMPREPLY[@]}`: Matching words
-# - `${BU_COMPREPLY_METADATA[@]}`: Metadata of the matching words that have
-#   any. Metadata covers the first entries only (option docs, with a
-#   completer's candidates after them), so this can be shorter than `COMPREPLY`
-#
-# *Notes*:
-# - Entries and metadata must not contain newlines or `\x1f`.
-# - Tens of thousands of candidates are normal here, and one bash statement per
-#   candidate costs seconds: match in awk, rebuild with whole-array expansions.
-__bu_autocomplete_filter_prefix()
+# - `$BU_RET`: The word without its quoting
+__bu_autocomplete_dequote_word()
 {
     local -r word=$1
     local prefix=
     local quote=
     local char
     local i
-    local -r sep=$'\x1f'
-    local -a indices=()
-    local -a lines=()
-    local -a pairs=()
-    local -a head=()
-    local head_count=0
-    local tail_count
-    local head_kept
-    local is_whole_tail
-
     for ((i = 0; i < ${#word}; i++))
     do
         char=${word:i:1}
@@ -1935,6 +1913,44 @@ __bu_autocomplete_filter_prefix()
             prefix+=$char
         fi
     done
+    BU_RET=$prefix
+}
+
+# *Description*:
+# Keep the words of `COMPREPLY` that start with a prefix, in order, each with
+# its `BU_COMPREPLY_METADATA` entry. Like `compgen -W`, an entry holding
+# several words (spaces or tabs) contributes each of them, but nothing is
+# expanded: `$HOME` and `a*b` stay as they are.
+#
+# *Params*:
+# - `$1`: Word being completed, as typed. It is dequoted first
+#   (`__bu_autocomplete_dequote_word`). An empty prefix matches every word.
+#
+# *Returns*:
+# - `${COMPREPLY[@]}`: Matching words
+# - `${BU_COMPREPLY_METADATA[@]}`: Metadata of the matching words that have
+#   any. Metadata covers the first entries only (option docs, with a
+#   completer's candidates after them), so this can be shorter than `COMPREPLY`
+#
+# *Notes*:
+# - Entries and metadata must not contain newlines or `\x1f`.
+# - Tens of thousands of candidates are normal here, and one bash statement per
+#   candidate costs seconds: match in awk, rebuild with whole-array expansions.
+__bu_autocomplete_filter_prefix()
+{
+    local prefix=
+    local -r sep=$'\x1f'
+    local -a indices=()
+    local -a lines=()
+    local -a pairs=()
+    local -a head=()
+    local head_count=0
+    local tail_count
+    local head_kept
+    local is_whole_tail
+
+    __bu_autocomplete_dequote_word "$1"
+    prefix=$BU_RET
 
     if ((${#BU_COMPREPLY_METADATA[@]}))
     then
@@ -3982,6 +3998,100 @@ __bu_autocomplete_tab_collect()
 }
 
 # *Description*:
+# `__bu_autocomplete_tab_collect` for callers that show the candidates as they
+# are: colours stripped, and only candidates that start with the word being
+# completed.
+#
+# The engine leaves coloured candidates (existing paths, `--ansi` lists)
+# unfiltered, since the colour codes come before the text. fzf narrows them
+# with its query; readline and editors need it done for them.
+#
+# *Params*: None
+#
+# *Returns*:
+# - Exit code and variables: as `__bu_autocomplete_tab_collect`; 2 also when no
+#   candidate matches the word
+__bu_autocomplete_tab_collect_plain()
+{
+    local rc=0
+    __bu_autocomplete_tab_collect || rc=$?
+    if ((rc))
+    then
+        return "$rc"
+    fi
+    __bu_autocomplete_strip_ansi_arrays COMPREPLY BU_COMPREPLY_METADATA
+    if "$completion_func_has_ansi_colors"
+    then
+        __bu_autocomplete_filter_entries "${command_line[-1]}"
+        if ((!${#COMPREPLY[@]}))
+        then
+            return 2
+        fi
+    fi
+    return 0
+}
+
+# *Description*:
+# Keep the entries of `COMPREPLY` that start with the word being completed,
+# each with its `BU_COMPREPLY_METADATA` entry. Unlike
+# `__bu_autocomplete_filter_prefix`, an entry is never split at spaces, so
+# paths holding some stay whole. Ignores case when readline's
+# `completion-ignore-case` is on, as `compgen -d` and `compgen -f` do.
+#
+# One loop in bash: meant for the coloured lists, which are short (the engine
+# colours at most 2000 paths).
+#
+# *Params*:
+# - `$1`: Word being completed, as typed (quotes and backslashes included)
+#
+# *Returns*:
+# - `${COMPREPLY[@]}`, `${BU_COMPREPLY_METADATA[@]}`: The matching entries
+__bu_autocomplete_filter_entries()
+{
+    local prefix
+    local entry
+    local i
+    local is_ignore_case=false
+    local -a kept=()
+    local -a kept_metadata=()
+
+    __bu_autocomplete_dequote_word "$1"
+    prefix=$BU_RET
+    if [[ -z "$prefix" ]]
+    then
+        return 0
+    fi
+    if [[ "$(bind -v 2>/dev/null)" == *'completion-ignore-case on'* ]]
+    then
+        is_ignore_case=true
+        prefix=${prefix,,}
+    fi
+
+    for i in "${!COMPREPLY[@]}"
+    do
+        entry=${COMPREPLY[i]}
+        if "$is_ignore_case"
+        then
+            entry=${entry,,}
+        fi
+        if [[ "$entry" == "$prefix"* ]]
+        then
+            if [[ -n "${BU_COMPREPLY_METADATA[i]:-}" ]]
+            then
+                kept_metadata[${#kept[@]}]=${BU_COMPREPLY_METADATA[i]}
+            fi
+            kept+=("${COMPREPLY[i]}")
+        fi
+    done
+    COMPREPLY=("${kept[@]}")
+    BU_COMPREPLY_METADATA=()
+    for i in "${!kept_metadata[@]}"
+    do
+        BU_COMPREPLY_METADATA[i]=${kept_metadata[i]}
+    done
+}
+
+# *Description*:
 # Put a chosen completion in place of the word under the cursor, and add the
 # trailing space unless the completion asked for none. For the Tab backends
 # that pick the candidate themselves.
@@ -4794,6 +4904,40 @@ __bu_autocomplete_readline_restore_spec()
 }
 
 # *Description*:
+# Whether all the paths in `COMPREPLY` are in the same directory, going by
+# their text alone. A trailing slash does not count.
+#
+# *Params*: None
+#
+# *Returns*:
+# - Exit code: 0 when they are, 1 when not
+__bu_autocomplete_is_one_directory()
+{
+    local entry
+    local parent
+    local first_parent=
+    local is_first=true
+    for entry in "${COMPREPLY[@]}"
+    do
+        entry=${entry%/}
+        parent=
+        if [[ "$entry" == */* ]]
+        then
+            parent=${entry%/*}/
+        fi
+        if "$is_first"
+        then
+            first_parent=$parent
+            is_first=false
+        elif [[ "$parent" != "$first_parent" ]]
+        then
+            return 1
+        fi
+    done
+    return 0
+}
+
+# *Description*:
 # Run the completion engine on the line in the caller's `command_line` and
 # turn its candidates into what readline takes.
 #
@@ -4812,15 +4956,26 @@ __bu_autocomplete_readline_collect()
     local is_nospace=false
     local is_dynamic_nospace=false
     local is_filenames=false
-    __bu_autocomplete_tab_collect
+    __bu_autocomplete_tab_collect_plain
     case "$?" in
     0)
-        __bu_autocomplete_strip_ansi_arrays COMPREPLY BU_COMPREPLY_METADATA
         # Paths without `compopt -o filenames`: the same test the engine
         # uses before it adds file metadata
         if ! "$is_filenames" && [[ -e "${COMPREPLY[0]}" && -e "${COMPREPLY[-1]}" ]]
         then
-            is_filenames=true
+            if __bu_autocomplete_is_one_directory
+            then
+                is_filenames=true
+            else
+                # Readline lists only the last component of a filename, which
+                # does not tell a/commands from b/commands. Without
+                # `filenames` it does not quote what it inserts either.
+                __bu_autocomplete_quote_prefix "${command_line[-1]}"
+                if [[ -z "${BU_RET[0]}" ]]
+                then
+                    mapfile -t COMPREPLY < <(printf '%q\n' "${COMPREPLY[@]}")
+                fi
+            fi
         fi
         if "$is_filenames"
         then
@@ -4921,11 +5076,7 @@ bu_get_completion_candidates()
     # The engine logs to /dev/tty while it completes
     local __BU_LOG_AUTOCOMPLETE_OUT=/dev/stderr
 
-    __bu_autocomplete_tab_collect || rc=$?
-    if ((rc == 0))
-    then
-        __bu_autocomplete_strip_ansi_arrays COMPREPLY BU_COMPREPLY_METADATA
-    fi
+    __bu_autocomplete_tab_collect_plain || rc=$?
 
     printf '%s\n' '==BEGIN AUTOCOMPLETE=='
     for i in "${!COMPREPLY[@]}"

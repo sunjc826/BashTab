@@ -76,6 +76,44 @@ function test_completion_candidates_no_ansi { #@test
     [[ "$output" != *$'\e['* ]] || fail "ESC [ in the output"
 }
 
+# Candidates (first fields) for `bu new-command --dir $1`, comma-joined in
+# `$joined`, with two search directories of the same name
+__dir_candidates() {
+    local -a lines=()
+    mkdir -p "$BATS_TEST_TMPDIR"/{Alpha,"Be ta"}/commands
+    BU_COMMAND_SEARCH_DIRS=(["$BATS_TEST_TMPDIR/Alpha/commands"]= ["$BATS_TEST_TMPDIR/Be ta/commands"]=)
+    __candidates bu new-command --dir "$1"
+    mapfile -t lines < <(printf '%s\n' "$out" | sed '1d;$d' | cut -f1 | sort)
+    printf -v joined '%s,' "${lines[@]#"$BATS_TEST_TMPDIR"/}"
+}
+
+function test_completion_candidates_paths_are_filtered_by_prefix { #@test
+    # Existing paths are coloured by the engine, which does not filter them
+    local out rc joined
+    bind 'set completion-ignore-case off' 2>/dev/null
+    __dir_candidates "$BATS_TEST_TMPDIR/"
+    assert_equal "$joined" 'Alpha/commands/,Be ta/commands/,'
+    __dir_candidates "$BATS_TEST_TMPDIR/A"
+    assert_equal "$rc $joined" '0 Alpha/commands/,'
+    # A space in the path, typed escaped or in an open quote
+    __dir_candidates "$BATS_TEST_TMPDIR/Be\\ t"
+    assert_equal "$rc $joined" '0 Be ta/commands/,'
+    __dir_candidates "\"$BATS_TEST_TMPDIR/Be t"
+    assert_equal "$rc $joined" '0 Be ta/commands/,'
+    __dir_candidates "$BATS_TEST_TMPDIR/zz"
+    assert_equal "$rc" 2
+}
+
+function test_completion_candidates_paths_follow_completion_ignore_case { #@test
+    local out rc joined
+    bind 'set completion-ignore-case off' 2>/dev/null
+    __dir_candidates "$BATS_TEST_TMPDIR/al"
+    assert_equal "$rc" 2
+    bind 'set completion-ignore-case on' 2>/dev/null
+    __dir_candidates "$BATS_TEST_TMPDIR/al"
+    assert_equal "$rc $joined" '0 Alpha/commands/,'
+}
+
 function test_completion_candidates_command_names { #@test
     local out rc
     __candidates b
